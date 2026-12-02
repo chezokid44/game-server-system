@@ -28,6 +28,7 @@
       "network.server_port": "{{.Ports.game}}",
       "network.server_admin_port": "{{.Ports.admin}}",
       "network.allow_insecure_admin_login": "true",
+      "network.admin_password": "{{.Secret}}",
       "gui.autosave_on_exit": "true"
     }},
     {"path": "secrets.cfg", "format": "ini", "values": {
