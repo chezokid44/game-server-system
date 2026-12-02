@@ -84,7 +84,16 @@ func NewManager(dataDir string, reg *templates.Registry) (*Manager, error) {
 	return m, nil
 }
 
+func newSecret() string {
+	b := make([]byte, 18)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
 func (m *Manager) newServer(dir string, cfg ServerConfig) *Server {
+	if cfg.Secret == "" {
+		cfg.Secret = newSecret()
+	}
 	if cfg.Settings == nil {
 		cfg.Settings = map[string]string{}
 	}

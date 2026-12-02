@@ -38,6 +38,7 @@ type Template struct {
 	Files     []FileSpec    `json:"files,omitempty"`
 	Start     StartSpec     `json:"start"`
 	Stop      StopSpec      `json:"stop,omitempty"`
+	Console   ConsoleSpec   `json:"console,omitempty"`
 	// ReadyPattern is a regular expression matched against console output.
 	// The server is reported as "running" once a line matches. Empty means
 	// running as soon as the process starts.
@@ -136,6 +137,18 @@ type StopSpec struct {
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
 }
 
+// ConsoleSpec says how console commands reach the server. The default is
+// the process's stdin.
+type ConsoleSpec struct {
+	// Type "openttd-admin" sends commands over OpenTTD's admin port (rcon)
+	// using the server's {{.Secret}} as admin password.
+	Type string `json:"type,omitempty"`
+	// Port names the template port used by the remote console.
+	Port string `json:"port,omitempty"`
+	// OS limits the remote console to one OS; stdin is used elsewhere.
+	OS string `json:"os,omitempty"`
+}
+
 // SaveSpec describes where a game keeps its save data.
 type SaveSpec struct {
 	// Dir is the directory (relative to the server files) that backups capture
@@ -154,6 +167,9 @@ type SaveSpec struct {
 	// PreBackupWaitSeconds (default 5) for the game to finish writing.
 	PreBackupCommand     string `json:"pre_backup_command,omitempty"`
 	PreBackupWaitSeconds int    `json:"pre_backup_wait_seconds,omitempty"`
+	// Exclude lists file names (glob patterns) left out of backups, e.g.
+	// lock files the running game holds open.
+	Exclude []string `json:"exclude,omitempty"`
 }
 
 var validID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
@@ -213,6 +229,15 @@ func (t *Template) Validate() error {
 		default:
 			return fmt.Errorf("template %s: install step %d: unknown type %q", t.ID, i+1, st.Type)
 		}
+	}
+	switch t.Console.Type {
+	case "", "stdin":
+	case "openttd-admin":
+		if !ports[t.Console.Port] {
+			return fmt.Errorf("template %s: console.port must name one of the template's ports", t.ID)
+		}
+	default:
+		return fmt.Errorf("template %s: unknown console type %q", t.ID, t.Console.Type)
 	}
 	for _, f := range t.Files {
 		switch f.Format {

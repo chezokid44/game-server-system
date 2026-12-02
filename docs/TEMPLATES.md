@@ -52,6 +52,7 @@ Example: `"{{if eq .OS \"windows\"}}win64{{else}}linux{{end}}"`.
     "workdir": ""                                // optional, relative to the server folder
   },
   "stop": {"command": "quit", "timeout_seconds": 30},   // console command; killed after the timeout
+  "console": {"type": "openttd-admin", "port": "admin", "os": "windows"},  // optional, see below
   "ready_pattern": "Server started",                    // regex on console output; optional
 
   "saves": {
@@ -60,12 +61,15 @@ Example: `"{{if eq .OS \"windows\"}}win64{{else}}linux{{end}}"`.
     "file_extensions": [".sav"],       // optional: allow single-file uploads
     "load_setting": "load_save",       // optional: set to the restored file's path
     "pre_backup_command": "save",      // optional: sent before backing up a running server
-    "pre_backup_wait_seconds": 5
+    "pre_backup_wait_seconds": 5,
+    "exclude": ["session.lock"]        // optional: file names left out of backups
   }
 }
 ```
 
 If `stop.command` is empty the agent sends SIGTERM on Linux and ends the process on Windows.
+
+Console commands (and the stop command) go to the server's stdin unless `console` says otherwise. `"type": "openttd-admin"` sends them over OpenTTD's admin port instead, logging in with `{{.Secret}}`, a random password the agent keeps per server. OpenTTD needs this on Windows, where its dedicated server does not read stdin.
 
 ## Install steps
 

@@ -324,8 +324,9 @@ func writeEntry(e entry, destDir, strip string) error {
 }
 
 // ZipDir writes the contents of dir into a zip file at dst. Paths inside the
-// zip are relative to dir and use forward slashes.
-func ZipDir(dir, dst string) error {
+// zip are relative to dir and use forward slashes. Files whose name matches
+// one of the exclude glob patterns are skipped.
+func ZipDir(dir, dst string, exclude ...string) error {
 	out, err := os.Create(dst)
 	if err != nil {
 		return err
@@ -349,6 +350,11 @@ func ZipDir(dir, dst string) error {
 		}
 		if !info.Mode().IsRegular() {
 			return nil
+		}
+		for _, pat := range exclude {
+			if ok, _ := filepath.Match(pat, info.Name()); ok {
+				return nil
+			}
 		}
 		hdr, err := zip.FileInfoHeader(info)
 		if err != nil {

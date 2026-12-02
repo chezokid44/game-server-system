@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -46,17 +47,20 @@ var (
 
 // ServerConfig is what the agent persists for each server (server.json).
 type ServerConfig struct {
-	ID             string            `json:"id"`
-	Name           string            `json:"name"`
-	Template       string            `json:"template"`
-	Settings       map[string]string `json:"settings"`
-	Ports          map[string]int    `json:"ports"`
-	Vars           map[string]string `json:"vars,omitempty"`
-	AutoStart      bool              `json:"auto_start"`
-	RestartOnCrash bool              `json:"restart_on_crash"`
-	Installed      bool              `json:"installed"`
-	InstalledAt    *time.Time        `json:"installed_at,omitempty"`
-	CreatedAt      time.Time         `json:"created_at"`
+	ID       string            `json:"id"`
+	Name     string            `json:"name"`
+	Template string            `json:"template"`
+	Settings map[string]string `json:"settings"`
+	Ports    map[string]int    `json:"ports"`
+	Vars     map[string]string `json:"vars,omitempty"`
+	// Secret is a random per-server password templates can use as
+	// {{.Secret}}, e.g. for a game's remote admin console.
+	Secret         string     `json:"secret,omitempty"`
+	AutoStart      bool       `json:"auto_start"`
+	RestartOnCrash bool       `json:"restart_on_crash"`
+	Installed      bool       `json:"installed"`
+	InstalledAt    *time.Time `json:"installed_at,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
 }
 
 // Server is one managed game server instance.
@@ -90,26 +94,29 @@ type PortInfo struct {
 
 // Status is a snapshot of a server for the API.
 type Status struct {
-	ID             string            `json:"id"`
-	Name           string            `json:"name"`
-	Template       string            `json:"template"`
-	TemplateName   string            `json:"template_name"`
-	State          State             `json:"state"`
-	Installed      bool              `json:"installed"`
-	InstalledAt    *time.Time        `json:"installed_at,omitempty"`
-	Settings       map[string]string `json:"settings"`
-	Ports          []PortInfo        `json:"ports"`
-	Vars           map[string]string `json:"vars,omitempty"`
-	AutoStart      bool              `json:"auto_start"`
-	RestartOnCrash bool              `json:"restart_on_crash"`
-	PID            int               `json:"pid,omitempty"`
-	StartedAt      *time.Time        `json:"started_at,omitempty"`
-	UptimeSeconds  int64             `json:"uptime_seconds,omitempty"`
-	MemoryBytes    int64             `json:"memory_bytes,omitempty"`
-	LastExitCode   *int              `json:"last_exit_code,omitempty"`
-	LastError      string            `json:"last_error,omitempty"`
-	RecentRestarts int               `json:"recent_restarts"`
-	CreatedAt      time.Time         `json:"created_at"`
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	Template     string            `json:"template"`
+	TemplateName string            `json:"template_name"`
+	State        State             `json:"state"`
+	Installed    bool              `json:"installed"`
+	InstalledAt  *time.Time        `json:"installed_at,omitempty"`
+	Settings     map[string]string `json:"settings"`
+	Ports        []PortInfo        `json:"ports"`
+	Vars         map[string]string `json:"vars,omitempty"`
+	// Secret is a random per-server password templates can use as
+	// {{.Secret}}, e.g. for a game's remote admin console.
+	Secret         string     `json:"secret,omitempty"`
+	AutoStart      bool       `json:"auto_start"`
+	RestartOnCrash bool       `json:"restart_on_crash"`
+	PID            int        `json:"pid,omitempty"`
+	StartedAt      *time.Time `json:"started_at,omitempty"`
+	UptimeSeconds  int64      `json:"uptime_seconds,omitempty"`
+	MemoryBytes    int64      `json:"memory_bytes,omitempty"`
+	LastExitCode   *int       `json:"last_exit_code,omitempty"`
+	LastError      string     `json:"last_error,omitempty"`
+	RecentRestarts int        `json:"recent_restarts"`
+	CreatedAt      time.Time  `json:"created_at"`
 }
 
 func (s *Server) filesDir() string { return filepath.Join(s.dir, "files") }
@@ -600,7 +607,7 @@ func (s *Server) Stop() error {
 		if t.Stop.Command != "" && stdin != nil {
 			s.agentLog("sending stop command: %s", t.Stop.Command)
 			s.logs.add("stdin", t.Stop.Command)
-			if _, err := io.WriteString(stdin, t.Stop.Command+"\n"); err != nil {
+			if err := s.writeConsole(t, stdin, t.Stop.Command); err != nil {
 				s.agentLog("could not send stop command: %v", err)
 				_ = interruptProcess(cmd.Process)
 			}
@@ -657,6 +664,10 @@ func (s *Server) SendCommand(line string) error {
 	if strings.ContainsAny(line, "\r\n") {
 		return fmt.Errorf("command must be a single line")
 	}
+	t, err := s.template()
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	stdin := s.stdin
 	active := s.state == StateStarting || s.state == StateRunning
@@ -665,6 +676,20 @@ func (s *Server) SendCommand(line string) error {
 		return ErrNotRunning
 	}
 	s.logs.add("stdin", line)
+	return s.writeConsole(t, stdin, line)
+}
+
+// writeConsole delivers a console line: to stdin, or over the game's own
+// remote console when the template says stdin does not work (OpenTTD on
+// Windows detaches from stdin).
+func (s *Server) writeConsole(t *templates.Template, stdin io.Writer, line string) error {
+	if c := t.Console; c.Type == "openttd-admin" && (c.OS == "" || c.OS == runtime.GOOS) {
+		s.mu.Lock()
+		port := s.cfg.Ports[c.Port]
+		secret := s.cfg.Secret
+		s.mu.Unlock()
+		return openttdAdminCommand(port, secret, line, func(text string) { s.logs.add("stdout", text) })
+	}
 	_, err := io.WriteString(stdin, line+"\n")
 	return err
 }

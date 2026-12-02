@@ -12,7 +12,8 @@
     {"key": "load_save", "label": "Savegame to load", "description": "Path of a .sav file relative to the server folder, e.g. save/mygame.sav. Set automatically when you restore an uploaded .sav. Empty starts a new game.", "default": ""}
   ],
   "ports": [
-    {"name": "game", "default": 3979, "protocol": "both", "description": "OpenTTD game port (TCP and UDP)"}
+    {"name": "game", "default": 3979, "protocol": "both", "description": "OpenTTD game port (TCP and UDP)"},
+    {"name": "admin", "default": 3977, "protocol": "tcp", "description": "Admin port the agent uses for console commands on Windows. Players do not need it, so do not forward it."}
   ],
   "install": [
     {"type": "download", "os": "linux", "url": "https://cdn.openttd.org/openttd-releases/{{.Settings.version}}/openttd-{{.Settings.version}}-linux-generic-amd64.tar.xz", "dest": "game", "extract": true, "strip_top_level": true, "clean": true},
@@ -25,7 +26,12 @@
       "network.server_name": "{{.Settings.server_name}}",
       "network.server_game_type": "{{.Settings.game_type}}",
       "network.server_port": "{{.Ports.game}}",
+      "network.server_admin_port": "{{.Ports.admin}}",
+      "network.allow_insecure_admin_login": "true",
       "gui.autosave_on_exit": "true"
+    }},
+    {"path": "secrets.cfg", "format": "ini", "values": {
+      "network.admin_password": "{{.Secret}}"
     }},
     {"path": "private.cfg", "format": "ini", "values": {
       "network.server_name": "{{.Settings.server_name}}"
@@ -36,5 +42,6 @@
     "args": ["-D", "0.0.0.0:{{.Ports.game}}", "-c", "{{.ServerDir}}/openttd.cfg", "{{if .Settings.load_save}}-g{{end}}", "{{if .Settings.load_save}}{{.ServerDir}}/{{.Settings.load_save}}{{end}}"]
   },
   "stop": {"command": "quit", "timeout_seconds": 30},
+  "console": {"type": "openttd-admin", "port": "admin", "os": "windows"},
   "saves": {"dir": "save", "file_extensions": [".sav"], "load_setting": "load_save"}
 }

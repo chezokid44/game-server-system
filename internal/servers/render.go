@@ -20,6 +20,7 @@ type renderContext struct {
 	Settings  map[string]string
 	Ports     map[string]int
 	Vars      map[string]string
+	Secret    string
 }
 
 // renderCtx builds the render context, taking the server lock.
@@ -58,6 +59,7 @@ func newRenderContext(s *Server) renderContext {
 		Settings:  settings,
 		Ports:     ports,
 		Vars:      vars,
+		Secret:    s.cfg.Secret,
 	}
 }
 

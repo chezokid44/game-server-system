@@ -44,6 +44,15 @@ func waitStateTimeout(t *testing.T, s *Server, want State, timeout time.Duration
 	t.Fatalf("state = %s (%s), want %s", s.Status().State, s.Status().LastError, want)
 }
 
+func logHas(s *Server, substr string) bool {
+	for _, l := range s.Logs(0, 0) {
+		if strings.Contains(l.Text, substr) {
+			return true
+		}
+	}
+	return false
+}
+
 func dumpLogs(t *testing.T, s *Server) {
 	for _, l := range s.Logs(150, 0) {
 		t.Logf("%s | %s", l.Stream, l.Text)
@@ -97,10 +106,22 @@ func TestE2EOpenTTD(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitStateTimeout(t, s, StateRunning, time.Minute)
-	time.Sleep(20 * time.Second)
+	time.Sleep(15 * time.Second)
+	if err := s.SendCommand("getdate"); err != nil {
+		dumpLogs(t, s)
+		t.Fatalf("console command: %v", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for !logHas(s, "Date:") {
+		if time.Now().After(deadline) {
+			dumpLogs(t, s)
+			t.Fatal("no reply to getdate")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 	if st := s.Status(); st.State != StateRunning {
 		dumpLogs(t, s)
-		t.Fatalf("not running after 20s: %s %s", st.State, st.LastError)
+		t.Fatalf("not running after 15s: %s %s", st.State, st.LastError)
 	}
 	if err := s.Stop(); err != nil {
 		t.Fatal(err)

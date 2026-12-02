@@ -253,7 +253,7 @@ func (s *Server) backup(name, kind string) (SaveInfo, error) {
 		return SaveInfo{}, err
 	}
 	zipPath := filepath.Join(dir, "save.zip")
-	if err := archive.ZipDir(root, zipPath); err != nil {
+	if err := archive.ZipDir(root, zipPath, t.Saves.Exclude...); err != nil {
 		os.RemoveAll(dir)
 		return SaveInfo{}, err
 	}
