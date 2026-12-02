@@ -62,12 +62,12 @@ type Options struct {
 }
 
 type entry struct {
-	name    string // slash separated, cleaned
-	isDir   bool
-	isLink  bool
-	link    string
-	mode    os.FileMode
-	open    func() (io.ReadCloser, error)
+	name   string // slash separated, cleaned
+	isDir  bool
+	isLink bool
+	link   string
+	mode   os.FileMode
+	open   func() (io.ReadCloser, error)
 }
 
 // Extract unpacks src into destDir, auto-detecting the format.

@@ -16,11 +16,11 @@ desktop.ini
 *.key
 
 # Build output
-dist/
-build/
-out/
-bin/
-obj/
+/dist/
+/build/
+/out/
+/bin/
+/obj/
 
 # Dependencies
 node_modules/
@@ -31,11 +31,11 @@ __pycache__/
 
 # Logs
 *.log
-logs/
+/logs/
 
 # Runtime game data (servers, worlds, saves, backups)
-data/
-servers/
-saves/
-backups/
+/data/
+/servers/
+/saves/
+/backups/
 *.jar
