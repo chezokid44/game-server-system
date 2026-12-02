@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/chezokid44/game-server-system/internal/config"
+	"github.com/chezokid44/game-server-system/internal/network"
 	"github.com/chezokid44/game-server-system/internal/servers"
 	"github.com/chezokid44/game-server-system/internal/templates"
 )
@@ -42,8 +43,10 @@ func setup(t *testing.T) (*httptest.Server, string, *config.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(New(m, store, "test"))
+	ns := network.New(store, m, "test")
+	srv := httptest.NewServer(New(m, store, ns, "test"))
 	t.Cleanup(srv.Close)
+	t.Cleanup(ns.Stop)
 	return srv, token, store
 }
 
@@ -188,5 +191,53 @@ func TestCORS(t *testing.T) {
 	resp.Body.Close()
 	if resp.Header.Get("Access-Control-Allow-Origin") != "" {
 		t.Fatal("origin allowed without config")
+	}
+}
+
+func TestNetworkSettings(t *testing.T) {
+	srv, token, store := setup(t)
+	put := func(body string) (*http.Response, []byte) {
+		return do(t, "PUT", srv.URL+"/api/v1/network", token, strings.NewReader(body), "application/json")
+	}
+	if r, _ := put(`{"mode":"zerotier"}`); r.StatusCode != 400 {
+		t.Fatalf("bad mode: %d", r.StatusCode)
+	}
+	if r, b := put(`{"mode":"relay","relay":{"address":"relay.example.com"}}`); r.StatusCode != 400 || !strings.Contains(string(b), "token") {
+		t.Fatalf("missing token: %d %s", r.StatusCode, b)
+	}
+	if r, b := put(`{"mode":"relay","relay":{"address":"relay.example.com","token":"gsr_x","fingerprint":"abc"}}`); r.StatusCode != 400 || !strings.Contains(string(b), "fingerprint") {
+		t.Fatalf("short fingerprint: %d %s", r.StatusCode, b)
+	}
+	fp := strings.Repeat("AB:", 31) + "AB"
+	r, b := put(`{"mode":"relay","relay":{"address":"127.0.0.1:1","token":"gsr_secret","fingerprint":"` + fp + `","panel_port":8443}}`)
+	if r.StatusCode != 200 {
+		t.Fatalf("save relay: %d %s", r.StatusCode, b)
+	}
+	if strings.Contains(string(b), "gsr_secret") {
+		t.Fatal("the relay token must not be returned")
+	}
+	var st network.Status
+	json.Unmarshal(b, &st)
+	if st.Mode != "relay" || !st.Relay.TokenSet || st.Relay.Fingerprint != strings.Repeat("ab", 32) || st.Relay.State == "stopped" {
+		t.Fatalf("status %+v", st)
+	}
+	n := store.Get().Network
+	if n.Relay.Token != "gsr_secret" || n.Relay.PanelPort != 8443 {
+		t.Fatalf("saved %+v", n)
+	}
+	// An empty token keeps the saved one; switching mode stops the relay.
+	if r, b := put(`{"mode":"tailscale","relay":{"address":"127.0.0.1:1","token":"","fingerprint":"` + fp + `"}}`); r.StatusCode != 200 {
+		t.Fatalf("switch: %d %s", r.StatusCode, b)
+	}
+	if store.Get().Network.Relay.Token != "gsr_secret" {
+		t.Fatal("token lost")
+	}
+	r, b = do(t, "GET", srv.URL+"/api/v1/network", token, nil, "")
+	json.Unmarshal(b, &st)
+	if r.StatusCode != 200 || st.Mode != "tailscale" || st.Relay.State != "stopped" {
+		t.Fatalf("get: %d %s", r.StatusCode, b)
+	}
+	if r, _ := do(t, "POST", srv.URL+"/api/v1/network/zerotier/up", token, nil, ""); r.StatusCode != 502 {
+		t.Fatalf("unknown provider: %d", r.StatusCode)
 	}
 }

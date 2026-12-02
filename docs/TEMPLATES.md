@@ -36,7 +36,8 @@ Example: `"{{if eq .OS \"windows\"}}win64{{else}}linux{{end}}"`.
     {"key": "pvp", "type": "bool", "default": "true"}
   ],
   "ports": [                      // allocated per server, avoiding clashes
-    {"name": "game", "default": 2456, "protocol": "udp"}   // tcp, udp or both
+    {"name": "game", "default": 2456, "protocol": "udp"},  // tcp, udp or both
+    {"name": "rcon", "default": 25575, "private": true}     // private: never forwarded through the VPS relay
   ],
   "requires": [                   // checked before every start
     {"setting": "accept_eula", "equals": "true", "message": "Accept the EULA first"}

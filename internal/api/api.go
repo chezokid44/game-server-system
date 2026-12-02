@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/chezokid44/game-server-system/internal/config"
+	"github.com/chezokid44/game-server-system/internal/network"
+	"github.com/chezokid44/game-server-system/internal/privnet"
 	"github.com/chezokid44/game-server-system/internal/servers"
 )
 
@@ -24,13 +26,15 @@ import (
 type API struct {
 	m       *servers.Manager
 	cfg     *config.Store
+	net     *network.Service
 	version string
 	started time.Time
 }
 
-// New builds the HTTP handler.
-func New(m *servers.Manager, cfg *config.Store, version string) http.Handler {
-	a := &API{m: m, cfg: cfg, version: version, started: time.Now()}
+// New builds the HTTP handler. netsvc may be nil, which turns off the
+// network endpoints.
+func New(m *servers.Manager, cfg *config.Store, netsvc *network.Service, version string) http.Handler {
+	a := &API{m: m, cfg: cfg, net: netsvc, version: version, started: time.Now()}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", a.health)
 
@@ -62,6 +66,11 @@ func New(m *servers.Manager, cfg *config.Store, version string) http.Handler {
 	auth("GET /api/v1/servers/{id}/saves/{save}/download", a.downloadSave)
 	auth("POST /api/v1/servers/{id}/saves/{save}/restore", a.restoreSave)
 	auth("DELETE /api/v1/servers/{id}/saves/{save}", a.deleteSave)
+
+	auth("GET /api/v1/network", a.getNetwork)
+	auth("PUT /api/v1/network", a.putNetwork)
+	auth("POST /api/v1/network/{provider}/up", a.networkUp)
+	auth("POST /api/v1/network/{provider}/down", a.networkDown)
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
@@ -580,6 +589,68 @@ func (a *API) deleteSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.DeleteSave(r.PathValue("save")); err != nil {
 		writeErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- network ----
+
+func (a *API) needNet(w http.ResponseWriter) bool {
+	if a.net == nil {
+		writeError(w, http.StatusNotImplemented, "networking is not available on this agent")
+		return false
+	}
+	return true
+}
+
+func (a *API) getNetwork(w http.ResponseWriter, r *http.Request) {
+	if a.needNet(w) {
+		writeJSON(w, http.StatusOK, a.net.Status(r.Context()))
+	}
+}
+
+func (a *API) putNetwork(w http.ResponseWriter, r *http.Request) {
+	if !a.needNet(w) {
+		return
+	}
+	var u network.Update
+	if err := decode(r, &u); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := a.net.Update(u); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, a.net.Status(r.Context()))
+}
+
+func (a *API) networkUp(w http.ResponseWriter, r *http.Request) {
+	if !a.needNet(w) {
+		return
+	}
+	var o privnet.UpOptions
+	if r.ContentLength != 0 {
+		if err := decode(r, &o); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	res, err := a.net.Up(r.Context(), r.PathValue("provider"), o)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "output": res.Output})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (a *API) networkDown(w http.ResponseWriter, r *http.Request) {
+	if !a.needNet(w) {
+		return
+	}
+	if err := a.net.Down(r.Context(), r.PathValue("provider")); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

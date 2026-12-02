@@ -22,6 +22,7 @@ import (
 
 	"github.com/chezokid44/game-server-system/internal/api"
 	"github.com/chezokid44/game-server-system/internal/config"
+	"github.com/chezokid44/game-server-system/internal/network"
 	"github.com/chezokid44/game-server-system/internal/panel"
 	"github.com/chezokid44/game-server-system/internal/servers"
 	"github.com/chezokid44/game-server-system/internal/templates"
@@ -45,6 +46,10 @@ Usage:
   gsagent token list   [--data DIR]              list API tokens
   gsagent token revoke NAME [--data DIR]         delete an API token
   gsagent templates [--data DIR]                 list available game templates
+  gsagent relay   [--data DIR] [--listen ADDR]   run the VPS relay that forwards players
+                                                 to agents without open ports at home
+  gsagent relay token create|list|revoke [NAME]  manage agent tokens on the relay
+  gsagent relay info [--data DIR]                show the relay's certificate fingerprint
   gsagent version                                print the version
 
 The data directory holds agent.json, panel.json, servers, saves and custom
@@ -69,6 +74,8 @@ func main() {
 		err = cmdToken(os.Args[2:])
 	case "templates":
 		err = cmdTemplates(os.Args[2:])
+	case "relay":
+		err = cmdRelay(os.Args[2:])
 	case "version", "--version", "-v":
 		fmt.Println(version)
 	case "help", "--help", "-h":
@@ -149,7 +156,8 @@ func cmdServe(args []string) error {
 	if *listen != "" {
 		addr = *listen
 	}
-	apiHandler := api.New(mgr, store, version)
+	netsvc := network.New(store, mgr, version)
+	apiHandler := api.New(mgr, store, netsvc, version)
 	handler := apiHandler
 	tlsOn := cfg.TLSCert != "" && cfg.TLSKey != ""
 	scheme := "http"
@@ -190,6 +198,10 @@ func cmdServe(args []string) error {
 		IdleTimeout:       2 * time.Minute,
 	}
 	mgr.AutoStart()
+	netsvc.SetHandler(handler)
+	netsvc.SetListen(addr)
+	netsvc.Apply()
+	defer netsvc.Stop()
 
 	errCh := make(chan error, 1)
 	go func() {

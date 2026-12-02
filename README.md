@@ -2,7 +2,7 @@
 
 A self-hosted manager for running multiple dedicated game servers from one machine, with a web panel for admins and private networking so nothing has to be exposed to the internet.
 
-> **Status:** steps 1 and 2 of 4 (core agent and web panel) are built. Private networking and installers come in later releases.
+> **Status:** steps 1 to 3 of 4 (core agent, web panel, private networking) are built. Installers and services come in the next release.
 
 ## Goals
 
@@ -19,7 +19,7 @@ A self-hosted manager for running multiple dedicated game servers from one machi
 
 1. **Core server agent** ✅ (v0.1.0): cross-platform service that manages game server processes from game templates (install, start/stop, ports, config), with save upload and restore, and an authenticated API.
 2. **Web panel** ✅ (v0.2.0): admin UI on top of the agent: server control, live console, save management, sign-in, several hosts from one panel.
-3. **Private networking:** pluggable Tailscale, NetBird and VPS relay options, selectable by the admin.
+3. **Private networking** ✅ (v0.3.0): Tailscale, NetBird and a VPS relay (TCP and UDP), chosen per host in the web panel.
 4. **Packaging and docs:** installers and services for Windows and Linux, Docker images, and setup guides.
 
 ## The agent (`gsagent`)
@@ -34,6 +34,7 @@ A self-hosted manager for running multiple dedicated game servers from one machi
 - gives each server its own ports, avoiding clashes between servers
 - serves a token-protected JSON API
 - serves the **web panel** for admins (see below)
+- makes servers reachable from outside without open ports, over **Tailscale**, **NetBird** or its own **VPS relay** (see below)
 
 Built-in games: **Minecraft: Java Edition** (vanilla) and **OpenTTD**. Others can be added with a JSON template, including any Steam dedicated server through SteamCMD. See [docs/TEMPLATES.md](docs/TEMPLATES.md).
 
@@ -70,6 +71,15 @@ The panel is built into `gsagent`:
 
 One panel can manage several machines: on the **Hosts** page add each machine's agent address and an API token (`gsagent token create panel` on that machine). Panel users are managed in the panel or with `gsagent user add|list|reset-password|remove`. See [docs/PANEL.md](docs/PANEL.md).
 
+### Playing from outside your home network
+
+No port forwarding, DDNS or static IP needed. In the panel open **Network** and pick one per host:
+
+- **Tailscale** or **NetBird**: the machine joins your private network; players and admins join it too. The panel can connect the client and shows each server's address.
+- **VPS relay**: run `gsagent relay` on a cheap Linux VPS. The home machine dials out to it, and it forwards game ports (TCP and UDP) and optionally the panel. Players connect to the VPS and never see your home IP.
+
+See [docs/NETWORKING.md](docs/NETWORKING.md) for step-by-step setup.
+
 ### Data folder
 
 Everything lives in one folder, by default `C:\ProgramData\GameServerAgent` on Windows, `/var/lib/gsagent` when run as root on Linux, and `~/.local/share/gsagent` otherwise. Change it with `--data DIR` or `GSAGENT_DATA`.
@@ -77,6 +87,7 @@ Everything lives in one folder, by default `C:\ProgramData\GameServerAgent` on W
 ```
 agent.json            settings: listen address, TLS, allowed origins, token hashes
 panel.json            web panel users, hosts and settings
+relay.json            VPS relay settings and tokens (only where gsagent relay runs)
 templates/            your own game templates (*.json)
 servers/<id>/
   server.json         the server's settings and ports
@@ -95,8 +106,9 @@ cache/                downloads shared between servers
 | `allowed_origins` | empty | Browser origins allowed to call the API (for a web panel on another address). |
 | `max_upload_mb` | `4096` | Largest save upload. |
 | `disable_panel` | `false` | Don't serve the web panel (same as `--no-panel`). |
+| `network` | local | Network mode and VPS relay settings, set on the panel's Network page. See [docs/NETWORKING.md](docs/NETWORKING.md). |
 
-Keep the API and panel on `127.0.0.1` or a private network (Tailscale or NetBird, step 3) rather than exposing them to the internet.
+Keep the API and panel on `127.0.0.1` or a private network (Tailscale or NetBird) rather than exposing them to the internet. To reach the panel from anywhere, publish it over HTTPS through the VPS relay.
 
 ### Requirements and notes
 
@@ -111,7 +123,7 @@ Needs Go 1.24 or newer.
 ```sh
 go test ./...
 go build ./cmd/gsagent
-scripts/build.sh v0.2.0      # cross-compiles release archives into dist/
+scripts/build.sh v0.3.0      # cross-compiles release archives into dist/
 ```
 
 `go test -tags e2e -run E2E ./internal/servers/` installs and runs the real Minecraft and OpenTTD servers (needs internet; CI runs it on Linux and Windows).

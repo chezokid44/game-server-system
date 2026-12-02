@@ -42,8 +42,38 @@ type Config struct {
 	MaxUploadMB int `json:"max_upload_mb"`
 	// DisablePanel turns off the web panel that "gsagent serve" otherwise
 	// serves on the same address as the API.
-	DisablePanel bool    `json:"disable_panel,omitempty"`
-	Tokens       []Token `json:"tokens"`
+	DisablePanel bool `json:"disable_panel,omitempty"`
+	// Network is how players and admins reach this machine from outside.
+	Network Network `json:"network"`
+	Tokens  []Token `json:"tokens"`
+}
+
+// Network modes.
+const (
+	NetworkLocal     = ""          // local network only, or ports opened by hand
+	NetworkTailscale = "tailscale" // players and admins join the tailnet
+	NetworkNetBird   = "netbird"   // players and admins join the NetBird network
+	NetworkRelay     = "relay"     // a VPS relay forwards the game ports
+)
+
+// Network holds the private networking settings chosen in the panel.
+type Network struct {
+	Mode  string        `json:"mode"`
+	Relay RelaySettings `json:"relay"`
+}
+
+// RelaySettings says how to reach the VPS relay.
+type RelaySettings struct {
+	// Address is the relay's tunnel address, e.g. "relay.example.com:7835"
+	// or its Tailscale/NetBird IP.
+	Address string `json:"address,omitempty"`
+	// Token is the agent token created on the relay (gsagent relay token create).
+	Token string `json:"token,omitempty"`
+	// Fingerprint pins the relay's certificate (printed by gsagent relay).
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// PanelPort, when set, also publishes this agent's web panel and API on
+	// the relay over HTTPS on that port.
+	PanelPort int `json:"panel_port,omitempty"`
 }
 
 // Store guards a Config and its file.
@@ -207,6 +237,14 @@ func (s *Store) EphemeralToken(name string) (string, error) {
 	}
 	s.ephemeral[hashToken(secret)] = name
 	return secret, nil
+}
+
+// SetNetwork saves new network settings.
+func (s *Store) SetNetwork(n Network) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cfg.Network = n
+	return s.saveLocked()
 }
 
 // RevokeToken deletes a token by name.

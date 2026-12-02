@@ -11,6 +11,7 @@ From the panel admins can:
 - upload saves (a zip of the save folder, or a single save file for games such as OpenTTD), back up, download, restore and delete them
 - change a server's settings, ports and options, or delete it
 - add, edit and remove hosts, and manage panel users
+- choose each host's network option (Tailscale, NetBird or VPS relay) and see the addresses players use, under **Network** (see [NETWORKING.md](NETWORKING.md))
 
 ## Where to run it
 
@@ -63,7 +64,7 @@ The panel talks to agents from the server side, so browsers never see agent toke
 
 - Sessions use an HTTP-only, SameSite=Strict cookie and last 7 days from the last activity (`"session_hours"` in `panel.json`). Changing a password signs out the user's other sessions.
 - Passwords are stored as PBKDF2-SHA256 hashes.
-- Plain HTTP is fine on `127.0.0.1` and over a private network such as Tailscale or NetBird (step 3 sets these up). Anywhere else, use HTTPS: set `tls_cert` and `tls_key` (in `agent.json` for `gsagent serve`, in `panel.json` for `gsagent panel`), or put the panel behind an HTTPS reverse proxy that sets `X-Forwarded-Proto: https`.
+- Plain HTTP is fine on `127.0.0.1` and over a private network such as Tailscale or NetBird (see [NETWORKING.md](NETWORKING.md)). Anywhere else, use HTTPS: set `tls_cert` and `tls_key` (in `agent.json` for `gsagent serve`, in `panel.json` for `gsagent panel`), or put the panel behind an HTTPS reverse proxy that sets `X-Forwarded-Proto: https`.
 - Agents reached over HTTPS with a self-signed certificate can be added with "Skip HTTPS certificate check".
 
 ## `panel.json`

@@ -13,7 +13,7 @@
   ],
   "ports": [
     {"name": "game", "default": 3979, "protocol": "both", "description": "OpenTTD game port (TCP and UDP)"},
-    {"name": "admin", "default": 3977, "protocol": "tcp", "description": "Admin port the agent uses for console commands on Windows. Players do not need it, so do not forward it."}
+    {"name": "admin", "default": 3977, "protocol": "tcp", "private": true, "description": "Admin port the agent uses for console commands on Windows. Players do not need it, so do not forward it."}
   ],
   "install": [
     {"type": "download", "os": "linux", "url": "https://cdn.openttd.org/openttd-releases/{{.Settings.version}}/openttd-{{.Settings.version}}-linux-generic-amd64.tar.xz", "dest": "game", "extract": true, "strip_top_level": true, "clean": true},

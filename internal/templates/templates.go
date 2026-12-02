@@ -65,6 +65,9 @@ type Port struct {
 	Default     int    `json:"default"`
 	Protocol    string `json:"protocol,omitempty"` // tcp, udp or both (default tcp)
 	Description string `json:"description,omitempty"`
+	// Private ports (such as a remote admin console) are only for the agent
+	// and are never forwarded through the relay.
+	Private bool `json:"private,omitempty"`
 }
 
 // Requirement must hold before a server can start.
