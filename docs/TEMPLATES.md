@@ -1,0 +1,122 @@
+# Game templates
+
+A template is a JSON file that tells the agent how to install, configure, start and stop one game's dedicated server. Minecraft (Java) and OpenTTD are built in. To add a game, write a template and drop it into the `templates` folder in the agent's data directory, then restart the agent or call `POST /api/v1/templates/reload`. A file with the same `id` as a built-in template replaces it. `gsagent templates` lists what is loaded.
+
+The built-in templates are good examples: [minecraft-java.json](../internal/templates/builtin/minecraft-java.json) and [openttd.json](../internal/templates/builtin/openttd.json).
+
+## Template variables
+
+Most strings are [Go templates](https://pkg.go.dev/text/template) and can use:
+
+| Variable | Value |
+|---|---|
+| `{{.Settings.key}}` | A setting's value (always a string) |
+| `{{.Ports.name}}` | An allocated port number |
+| `{{.Vars.key}}` | Values recorded by install steps (e.g. `java_major`) |
+| `{{.ServerDir}}` | Absolute path of the server's files folder |
+| `{{.OS}}`, `{{.Arch}}` | `linux` or `windows`; `amd64` or `arm64` |
+| `{{.Exe}}` | `.exe` on Windows, empty on Linux |
+| `{{.ID}}`, `{{.Name}}` | Server id and name |
+
+Example: `"{{if eq .OS \"windows\"}}win64{{else}}linux{{end}}"`.
+
+## Fields
+
+```jsonc
+{
+  "id": "mygame",                 // lowercase letters, digits, - and _
+  "name": "My Game",
+  "description": "...",
+  "website": "https://...",
+  "platforms": ["linux", "windows/amd64"],   // optional; OS or OS/arch
+
+  "settings": [                   // shown to admins; values are strings
+    {"key": "max_players", "label": "Max players", "type": "int", "default": "16"},
+    {"key": "mode", "type": "select", "options": ["a", "b"], "default": "a"},
+    {"key": "pvp", "type": "bool", "default": "true"}
+  ],
+  "ports": [                      // allocated per server, avoiding clashes
+    {"name": "game", "default": 2456, "protocol": "udp"}   // tcp, udp or both
+  ],
+  "requires": [                   // checked before every start
+    {"setting": "accept_eula", "equals": "true", "message": "Accept the EULA first"}
+  ],
+
+  "install": [ /* steps, below */ ],
+  "files":   [ /* config files written before every start, below */ ],
+
+  "start": {
+    "command": "bin/server{{.Exe}}",            // relative to the server folder, absolute, or a name on PATH
+    "args": ["-port", "{{.Ports.game}}", "{{if eq .Settings.pvp \"true\"}}-pvp{{end}}"],  // empty args are dropped
+    "env": {"SERVER_NAME": "{{.Name}}"},
+    "workdir": ""                                // optional, relative to the server folder
+  },
+  "stop": {"command": "quit", "timeout_seconds": 30},   // console command; killed after the timeout
+  "console": {"type": "openttd-admin", "port": "admin", "os": "windows"},  // optional, see below
+  "ready_pattern": "Server started",                    // regex on console output; optional
+
+  "saves": {
+    "dir": "saves",                    // folder backed up and replaced on restore
+    "marker": "world.db",              // optional: finds the save root inside uploaded zips
+    "file_extensions": [".sav"],       // optional: allow single-file uploads
+    "load_setting": "load_save",       // optional: set to the restored file's path
+    "pre_backup_command": "save",      // optional: sent before backing up a running server
+    "pre_backup_wait_seconds": 5,
+    "exclude": ["session.lock"]        // optional: file names left out of backups
+  }
+}
+```
+
+If `stop.command` is empty the agent sends SIGTERM on Linux and ends the process on Windows.
+
+Console commands (and the stop command) go to the server's stdin unless `console` says otherwise. `"type": "openttd-admin"` sends them over OpenTTD's admin port instead, logging in with `{{.Secret}}`, a random password the agent keeps per server. OpenTTD needs this on Windows, where its dedicated server does not read stdin.
+
+## Install steps
+
+Every step can have `"os": "linux"` or `"os": "windows"` to run on one OS only, and `"when": "{{...}}"` to run only when the condition renders to something other than empty or `false`. Paths are relative to the server folder and cannot escape it.
+
+| Type | Fields | What it does |
+|---|---|---|
+| `download` | `url`, `dest`, `extract`, `strip_top_level`, `clean`, `sha256` | Downloads a file (cached in the data folder). With `extract`, unpacks zip, tar, tar.gz or tar.xz into `dest`; `strip_top_level` drops a single wrapping folder; `clean` empties `dest` first. |
+| `mojang-server` | `version`, `dest` | Downloads the official Minecraft server jar (`latest`, `snapshot` or an exact version) and records `.Vars.mc_version` and `.Vars.java_major`. |
+| `steamcmd` | `app_id`, `dest`, `beta`, `platform` | Installs or updates a Steam dedicated server with SteamCMD (downloaded once and shared). `platform` forces `windows` or `linux` depots. On Linux SteamCMD needs 32-bit libraries (`lib32gcc-s1` on Debian/Ubuntu). |
+| `run` | `command`, `args` | Runs a command in the server folder, e.g. a mod loader installer. |
+| `write` | `path`, `content` | Writes a file. |
+| `mkdir` | `path` | Creates a folder. |
+
+## Config files
+
+`files` are written before every start, so settings changes apply on the next start:
+
+| Format | Fields | Behaviour |
+|---|---|---|
+| `text` (default) | `content`, `overwrite` | Writes `content`. Without `overwrite` the file is only created if missing, so admins can edit it afterwards. |
+| `properties` | `values` | Sets `key=value` lines in a Java-style properties file and keeps every other line. |
+| `ini` | `values` with `section.key` names | Sets keys in an INI file, adding sections as needed, and keeps everything else. |
+
+## Example: a SteamCMD game
+
+An untested sketch for a Valheim dedicated server:
+
+```json
+{
+  "id": "valheim",
+  "name": "Valheim",
+  "settings": [
+    {"key": "world", "default": "Dedicated"},
+    {"key": "password", "label": "Server password (5+ characters)", "default": "changeme"}
+  ],
+  "ports": [{"name": "game", "default": 2456, "protocol": "udp"}],
+  "install": [{"type": "steamcmd", "app_id": "896660", "dest": "game"}],
+  "start": {
+    "command": "game/valheim_server{{if eq .OS \"windows\"}}.exe{{else}}.x86_64{{end}}",
+    "args": ["-nographics", "-batchmode", "-name", "{{.Name}}", "-port", "{{.Ports.game}}",
+             "-world", "{{.Settings.world}}", "-password", "{{.Settings.password}}",
+             "-savedir", "{{.ServerDir}}/saves"]
+  },
+  "ready_pattern": "Game server connected",
+  "saves": {"dir": "saves"}
+}
+```
+
+Valheim uses the port and the two above it, so leave a gap when you run more than one.

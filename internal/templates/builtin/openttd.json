@@ -1,0 +1,48 @@
+{
+  "id": "openttd",
+  "name": "OpenTTD",
+  "description": "OpenTTD dedicated server with the free OpenGFX graphics set, downloaded from the official OpenTTD CDN.",
+  "website": "https://www.openttd.org",
+  "platforms": ["linux/amd64", "windows"],
+  "settings": [
+    {"key": "version", "label": "OpenTTD version", "description": "Exact release version from https://www.openttd.org/downloads. Players need the same version. Reinstall to change.", "default": "14.1"},
+    {"key": "opengfx_version", "label": "OpenGFX version", "default": "7.1"},
+    {"key": "server_name", "label": "Server name", "default": "OpenTTD server"},
+    {"key": "game_type", "label": "Visibility", "description": "local: not listed anywhere (players join by address, e.g. over your private network). invite-only: joinable with an invite code. public: listed in the in-game server list.", "type": "select", "options": ["local", "invite-only", "public"], "default": "local"},
+    {"key": "load_save", "label": "Savegame to load", "description": "Path of a .sav file relative to the server folder, e.g. save/mygame.sav. Set automatically when you restore an uploaded .sav. Empty starts a new game.", "default": ""}
+  ],
+  "ports": [
+    {"name": "game", "default": 3979, "protocol": "both", "description": "OpenTTD game port (TCP and UDP)"},
+    {"name": "admin", "default": 3977, "protocol": "tcp", "description": "Admin port the agent uses for console commands on Windows. Players do not need it, so do not forward it."}
+  ],
+  "install": [
+    {"type": "download", "os": "linux", "url": "https://cdn.openttd.org/openttd-releases/{{.Settings.version}}/openttd-{{.Settings.version}}-linux-generic-amd64.tar.xz", "dest": "game", "extract": true, "strip_top_level": true, "clean": true},
+    {"type": "download", "os": "windows", "url": "https://cdn.openttd.org/openttd-releases/{{.Settings.version}}/openttd-{{.Settings.version}}-windows-win64.zip", "dest": "game", "extract": true, "strip_top_level": true, "clean": true},
+    {"type": "download", "url": "https://cdn.openttd.org/opengfx-releases/{{.Settings.opengfx_version}}/opengfx-{{.Settings.opengfx_version}}-all.zip", "dest": "game/baseset", "extract": true},
+    {"type": "mkdir", "path": "save"}
+  ],
+  "files": [
+    {"path": "openttd.cfg", "format": "ini", "values": {
+      "network.server_name": "{{.Settings.server_name}}",
+      "network.server_game_type": "{{.Settings.game_type}}",
+      "network.server_port": "{{.Ports.game}}",
+      "network.server_admin_port": "{{.Ports.admin}}",
+      "network.allow_insecure_admin_login": "true",
+      "network.admin_password": "{{.Secret}}",
+      "gui.autosave_on_exit": "true"
+    }},
+    {"path": "secrets.cfg", "format": "ini", "values": {
+      "network.admin_password": "{{.Secret}}"
+    }},
+    {"path": "private.cfg", "format": "ini", "values": {
+      "network.server_name": "{{.Settings.server_name}}"
+    }}
+  ],
+  "start": {
+    "command": "game/openttd{{.Exe}}",
+    "args": ["-D", "0.0.0.0:{{.Ports.game}}", "-c", "{{.ServerDir}}/openttd.cfg", "{{if .Settings.load_save}}-g{{end}}", "{{if .Settings.load_save}}{{.ServerDir}}/{{.Settings.load_save}}{{end}}"]
+  },
+  "stop": {"command": "quit", "timeout_seconds": 30},
+  "console": {"type": "openttd-admin", "port": "admin", "os": "windows"},
+  "saves": {"dir": "save", "file_extensions": [".sav"], "load_setting": "load_save"}
+}

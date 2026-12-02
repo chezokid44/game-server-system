@@ -1,0 +1,49 @@
+{
+  "id": "minecraft-java",
+  "name": "Minecraft: Java Edition",
+  "description": "Official vanilla Minecraft Java server. The agent downloads the server jar from Mojang and a matching Java runtime (Eclipse Temurin) automatically.",
+  "website": "https://www.minecraft.net/en-us/download/server",
+  "settings": [
+    {"key": "accept_eula", "label": "Accept the Minecraft EULA", "description": "You must agree to https://aka.ms/MinecraftEULA before the server will start.", "type": "bool", "default": "false"},
+    {"key": "version", "label": "Minecraft version", "description": "\"latest\" for the newest release, \"snapshot\" for the newest snapshot, or an exact version such as 1.21.4. Reinstall to change.", "default": "latest"},
+    {"key": "memory_mb", "label": "Memory (MB)", "description": "Java heap size.", "type": "int", "default": "2048"},
+    {"key": "motd", "label": "Message of the day", "default": "A Minecraft server"},
+    {"key": "max_players", "label": "Max players", "type": "int", "default": "10"},
+    {"key": "gamemode", "label": "Game mode", "type": "select", "options": ["survival", "creative", "adventure", "spectator"], "default": "survival"},
+    {"key": "difficulty", "label": "Difficulty", "type": "select", "options": ["peaceful", "easy", "normal", "hard"], "default": "normal"},
+    {"key": "online_mode", "label": "Online mode", "description": "Check players against Mojang accounts. Leave on unless you know why not.", "type": "bool", "default": "true"},
+    {"key": "whitelist", "label": "Whitelist", "description": "Only allow whitelisted players. Add players with the console command: whitelist add <name>", "type": "bool", "default": "false"},
+    {"key": "java_path", "label": "Java executable", "description": "Leave empty to let the agent download the right Java version. Set a path to use your own Java install.", "default": ""}
+  ],
+  "ports": [
+    {"name": "game", "default": 25565, "protocol": "tcp", "description": "Minecraft game port"}
+  ],
+  "requires": [
+    {"setting": "accept_eula", "equals": "true", "message": "Accept the Minecraft EULA (https://aka.ms/MinecraftEULA) by setting accept_eula to true."}
+  ],
+  "install": [
+    {"type": "mojang-server", "version": "{{.Settings.version}}", "dest": "server.jar"},
+    {"type": "download", "when": "{{not .Settings.java_path}}", "url": "https://api.adoptium.net/v3/binary/latest/{{.Vars.java_major}}/ga/{{if eq .OS \"windows\"}}windows{{else}}linux{{end}}/{{if eq .Arch \"arm64\"}}aarch64{{else}}x64{{end}}/jre/hotspot/normal/eclipse", "dest": "runtime/java", "extract": true, "strip_top_level": true, "clean": true}
+  ],
+  "files": [
+    {"path": "eula.txt", "format": "text", "overwrite": true, "content": "# Set by Game Server Agent from the accept_eula setting.\neula={{.Settings.accept_eula}}\n"},
+    {"path": "server.properties", "format": "properties", "values": {
+      "server-port": "{{.Ports.game}}",
+      "motd": "{{.Settings.motd}}",
+      "max-players": "{{.Settings.max_players}}",
+      "gamemode": "{{.Settings.gamemode}}",
+      "difficulty": "{{.Settings.difficulty}}",
+      "online-mode": "{{.Settings.online_mode}}",
+      "white-list": "{{.Settings.whitelist}}",
+      "enforce-whitelist": "{{.Settings.whitelist}}",
+      "level-name": "world"
+    }}
+  ],
+  "start": {
+    "command": "{{if .Settings.java_path}}{{.Settings.java_path}}{{else}}runtime/java/bin/java{{.Exe}}{{end}}",
+    "args": ["-Xms{{.Settings.memory_mb}}M", "-Xmx{{.Settings.memory_mb}}M", "-jar", "server.jar", "nogui"]
+  },
+  "stop": {"command": "stop", "timeout_seconds": 60},
+  "ready_pattern": "Done \\([0-9.,]+s\\)!",
+  "saves": {"dir": "world", "marker": "level.dat", "pre_backup_command": "save-all flush", "pre_backup_wait_seconds": 5, "exclude": ["session.lock"]}
+}

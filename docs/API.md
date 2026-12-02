@@ -1,0 +1,113 @@
+# Agent API (v1)
+
+The agent serves a JSON API, by default on `http://127.0.0.1:8650`. The web panel (step 2) and any scripts use it.
+
+## Authentication
+
+Every endpoint except `GET /api/v1/health` needs an API token:
+
+```
+Authorization: Bearer gsa_...
+```
+
+- The first `gsagent serve` creates a token named `admin` and prints it once.
+- Manage tokens with `gsagent token create NAME`, `gsagent token list` and `gsagent token revoke NAME`. Changes apply to a running agent straight away.
+- Only a SHA-256 hash of each token is stored (in `agent.json`).
+- Browsers cannot add headers to `EventSource` streams or plain download links, so `GET .../logs/stream` and `GET .../saves/{save}/download` also accept `?access_token=`. No other endpoint does.
+
+## Reaching the API from another machine
+
+The API listens on `127.0.0.1` until you change `listen` in `agent.json` (or pass `--listen 0.0.0.0:8650`). Plain HTTP is fine over a private network such as Tailscale or NetBird. On any other network set `tls_cert` and `tls_key` to serve HTTPS. To call the API from a browser page on another origin, add that origin to `allowed_origins`.
+
+## Errors
+
+Errors return a JSON body `{"error": "message"}` with these status codes:
+
+| Code | Meaning |
+|------|---------|
+| 400 | Invalid request (bad JSON, unknown setting, bad upload) |
+| 401 | Missing or invalid token |
+| 404 | Unknown server, save or template |
+| 409 | Not allowed in the server's current state (e.g. restore while running) |
+| 413 | Upload larger than `max_upload_mb` |
+
+## Server states
+
+`not_installed` → `installing` → `stopped` → `starting` → `running` → `stopping` → `stopped`
+
+Also `crashed` (exited on its own; the agent restarts it up to 3 times in 10 minutes when `restart_on_crash` is on) and `restoring` (a save is being restored). `starting` lasts until the console prints the template's ready line (Minecraft's `Done (...)!`).
+
+## Endpoints
+
+### System and templates
+
+| Method and path | Description |
+|---|---|
+| `GET /api/v1/health` | `{"status":"ok","version":"..."}`. No token needed. |
+| `GET /api/v1/system` | Host name, OS, architecture, CPUs, version, uptime. |
+| `GET /api/v1/templates` | Game templates available on this host, including their settings and ports (use these to build forms). |
+| `GET /api/v1/templates/{id}` | One template. |
+| `POST /api/v1/templates/reload` | Re-read custom templates from the `templates` folder. |
+
+### Servers
+
+| Method and path | Description |
+|---|---|
+| `GET /api/v1/servers` | List servers with their status. |
+| `POST /api/v1/servers` | Create a server. Body below. Returns 201 and the status. |
+| `GET /api/v1/servers/{id}` | Status of one server. |
+| `PATCH /api/v1/servers/{id}` | Change `name`, `settings`, `ports`, `auto_start`, `restart_on_crash`. A setting set to `null` goes back to the template default. Changes apply on the next start; reinstall after changing a version setting. |
+| `DELETE /api/v1/servers/{id}` | Delete a stopped server and all its files and saves. |
+| `POST /api/v1/servers/{id}/install` | Install, or update/repair an existing install. Runs in the background (state `installing`). |
+| `POST /api/v1/servers/{id}/cancel` | Cancel a running install. |
+| `POST /api/v1/servers/{id}/start` | Start. |
+| `POST /api/v1/servers/{id}/stop` | Graceful stop in the background (returns 202, state `stopping`). Add `?wait=true` to block until stopped. Also clears a `crashed` state. |
+| `POST /api/v1/servers/{id}/restart` | Stop (waits) then start. |
+| `POST /api/v1/servers/{id}/kill` | Kill the process immediately. |
+| `POST /api/v1/servers/{id}/command` | Send a console command: `{"command": "say hello"}`. |
+| `GET /api/v1/servers/{id}/logs?lines=200&after=SEQ` | Recent console and agent lines. Each line has `seq`, `time`, `stream` (`stdout`, `stderr`, `stdin` or `agent`) and `text`. |
+| `GET /api/v1/servers/{id}/logs/stream?lines=100` | Live console as Server-Sent Events (`event: log`, JSON `data`). |
+
+Create body:
+
+```json
+{
+  "name": "Survival",
+  "template": "minecraft-java",
+  "settings": {"accept_eula": "true", "memory_mb": "4096"},
+  "ports": {"game": 25565},
+  "auto_start": true,
+  "restart_on_crash": true,
+  "install": true
+}
+```
+
+All fields except `name` and `template` are optional. Ports you leave out are picked from the template default, skipping ports used by other servers or other programs. Setting values are always strings.
+
+### Saves
+
+Each server has its own save library. A save is either a **zip** (restoring replaces the game's save folder, such as Minecraft's `world`) or a **single file** for games that use save files (OpenTTD `.sav`). Before every restore the agent backs up the current save folder as an `auto` save, so a restore can be undone. The newest 5 auto saves are kept.
+
+| Method and path | Description |
+|---|---|
+| `GET /api/v1/servers/{id}/saves` | List saves, newest first: `id`, `name`, `kind` (`upload`, `backup`, `auto`), `format` (`zip`, `file`), `filename`, `size_bytes`, `created_at`. |
+| `POST /api/v1/servers/{id}/saves` | Upload. `multipart/form-data` with an optional `name` field followed by a `file` field, or a raw body with `?filename=...&name=...`. |
+| `POST /api/v1/servers/{id}/saves/backup` | Back up the current save folder. Optional body `{"name": "..."}`. Works while running (Minecraft is told to `save-all flush` first). |
+| `GET /api/v1/servers/{id}/saves/{save}` | One save's details. |
+| `GET /api/v1/servers/{id}/saves/{save}/download` | Download the save file. |
+| `POST /api/v1/servers/{id}/saves/{save}/restore` | Restore. The server must be stopped. |
+| `DELETE /api/v1/servers/{id}/saves/{save}` | Delete a save. |
+
+Zip uploads can contain the save folder itself or its contents. For Minecraft the agent finds the world by looking for `level.dat`, so a zip of a single-player world folder works as is.
+
+## Example with curl
+
+```sh
+TOKEN=gsa_...
+API=http://127.0.0.1:8650/api/v1
+curl -H "Authorization: Bearer $TOKEN" -X POST $API/servers \
+  -d '{"name":"Survival","template":"minecraft-java","settings":{"accept_eula":"true"},"install":true}'
+curl -H "Authorization: Bearer $TOKEN" $API/servers
+curl -H "Authorization: Bearer $TOKEN" -X POST $API/servers/survival-1a2b3c/start
+curl -H "Authorization: Bearer $TOKEN" -F name="My world" -F file=@MyWorld.zip $API/servers/survival-1a2b3c/saves
+```
