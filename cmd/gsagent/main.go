@@ -5,10 +5,12 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/chezokid44/game-server-system/internal/api"
 	"github.com/chezokid44/game-server-system/internal/config"
+	"github.com/chezokid44/game-server-system/internal/panel"
 	"github.com/chezokid44/game-server-system/internal/servers"
 	"github.com/chezokid44/game-server-system/internal/templates"
 )
@@ -30,15 +33,22 @@ var version = "dev"
 const usage = `Game Server Agent %s
 
 Usage:
-  gsagent serve   [--data DIR] [--listen ADDR]   run the agent and its API
+  gsagent serve   [--data DIR] [--listen ADDR] [--no-panel]
+                                                 run the agent, its API and the web panel
+  gsagent panel   [--data DIR] [--listen ADDR]   run only the web panel, managing agents
+                                                 on other machines (e.g. on a cloud VM)
+  gsagent user add NAME [--data DIR]             create a web panel user (prints a password)
+  gsagent user list [--data DIR]                 list web panel users
+  gsagent user reset-password NAME [--data DIR]  set a new random password (printed)
+  gsagent user remove NAME [--data DIR]          delete a web panel user
   gsagent token create NAME [--data DIR]         create an API token (shown once)
   gsagent token list   [--data DIR]              list API tokens
   gsagent token revoke NAME [--data DIR]         delete an API token
   gsagent templates [--data DIR]                 list available game templates
   gsagent version                                print the version
 
-The data directory holds agent.json, servers, saves and custom templates.
-Default: %s
+The data directory holds agent.json, panel.json, servers, saves and custom
+templates. Default: %s
 `
 
 func main() {
@@ -51,6 +61,10 @@ func main() {
 	switch os.Args[1] {
 	case "serve":
 		err = cmdServe(os.Args[2:])
+	case "panel":
+		err = cmdPanel(os.Args[2:])
+	case "user", "users":
+		err = cmdUser(os.Args[2:])
 	case "token":
 		err = cmdToken(os.Args[2:])
 	case "templates":
@@ -98,6 +112,7 @@ func cmdServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	data := dataFlag(fs)
 	listen := fs.String("listen", "", "API listen address, overrides agent.json (e.g. 0.0.0.0:8650)")
+	noPanel := fs.Bool("no-panel", false, "don't serve the web panel (also: disable_panel in agent.json)")
 	if _, err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -134,12 +149,8 @@ func cmdServe(args []string) error {
 	if *listen != "" {
 		addr = *listen
 	}
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           api.New(mgr, store, version),
-		ReadHeaderTimeout: 15 * time.Second,
-		IdleTimeout:       2 * time.Minute,
-	}
+	apiHandler := api.New(mgr, store, version)
+	handler := apiHandler
 	tlsOn := cfg.TLSCert != "" && cfg.TLSKey != ""
 	scheme := "http"
 	if tlsOn {
@@ -147,9 +158,36 @@ func cmdServe(args []string) error {
 	}
 	log.Printf("Game Server Agent %s", version)
 	log.Printf("data directory: %s", dataDir)
-	log.Printf("API listening on %s://%s", scheme, addr)
-	if !strings.HasPrefix(addr, "127.0.0.1:") && !strings.HasPrefix(addr, "localhost:") && !tlsOn {
+	log.Printf("API listening on %s://%s/api/v1", scheme, addr)
+	if !*noPanel && !cfg.DisablePanel {
+		pstore, err := panel.LoadStore(dataDir)
+		if err != nil {
+			return err
+		}
+		localToken, err := store.EphemeralToken("web panel")
+		if err != nil {
+			return err
+		}
+		host, _ := os.Hostname()
+		p := panel.New(panel.Options{
+			Store: pstore, Version: version,
+			Local: apiHandler, LocalToken: localToken, LocalName: "This machine (" + host + ")",
+			SetupCode: setupCode(pstore),
+		})
+		mux := http.NewServeMux()
+		mux.Handle("/api/", apiHandler)
+		mux.Handle("/", p)
+		handler = mux
+		logPanelURL(scheme, addr)
+	}
+	if !isLoopback(addr) && !tlsOn {
 		log.Printf("note: the API is reachable from other machines over plain HTTP; use a private network (Tailscale/NetBird) or set tls_cert/tls_key in %s", store.Path())
+	}
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       2 * time.Minute,
 	}
 	mgr.AutoStart()
 
@@ -182,6 +220,173 @@ func cmdServe(args []string) error {
 	_ = srv.Shutdown(ctx)
 	mgr.Shutdown(ctx)
 	log.Printf("bye")
+	return nil
+}
+
+func isLoopback(addr string) bool {
+	return strings.HasPrefix(addr, "127.0.0.1:") || strings.HasPrefix(addr, "localhost:") || strings.HasPrefix(addr, "[::1]:")
+}
+
+// logPanelURL prints where to open the panel.
+func logPanelURL(scheme, addr string) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		log.Printf("web panel on %s://%s/", scheme, addr)
+		return
+	}
+	switch host {
+	case "", "0.0.0.0", "::":
+		log.Printf("web panel: %s://127.0.0.1:%s/ on this machine, or http(s)://<this machine's address>:%s/ from others", scheme, port, port)
+	default:
+		log.Printf("web panel: %s://%s/", scheme, net.JoinHostPort(host, port))
+	}
+}
+
+// setupCode returns a first-run setup code when the panel has no users yet,
+// and prints it.
+func setupCode(ps *panel.Store) string {
+	if len(ps.Get().Users) > 0 {
+		return ""
+	}
+	code := panel.NewSetupCode()
+	fmt.Printf("\n  Web panel first run: open the panel in a browser and enter this setup code\n  to create the first admin account:\n\n      %s\n\n  (or create a user with: gsagent user add NAME)\n\n", code)
+	return code
+}
+
+func cmdPanel(args []string) error {
+	fs := flag.NewFlagSet("panel", flag.ExitOnError)
+	data := dataFlag(fs)
+	listen := fs.String("listen", "", "panel listen address, overrides panel.json (default "+panel.DefaultListen+")")
+	if _, err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	dataDir, err := filepath.Abs(*data)
+	if err != nil {
+		return err
+	}
+	ps, err := panel.LoadStore(dataDir)
+	if err != nil {
+		return err
+	}
+	cfg := ps.Get()
+	addr := cfg.Listen
+	if addr == "" {
+		addr = panel.DefaultListen
+	}
+	if *listen != "" {
+		addr = *listen
+	}
+	tlsOn := cfg.TLSCert != "" && cfg.TLSKey != ""
+	scheme := "http"
+	if tlsOn {
+		scheme = "https"
+	}
+	log.Printf("Game Server Panel %s", version)
+	log.Printf("settings: %s", ps.Path())
+	logPanelURL(scheme, addr)
+	if !isLoopback(addr) && !tlsOn {
+		log.Printf("note: the panel is reachable from other machines over plain HTTP; use a private network (Tailscale/NetBird), put it behind an HTTPS reverse proxy, or set tls_cert/tls_key in %s", ps.Path())
+	}
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           panel.New(panel.Options{Store: ps, Version: version, SetupCode: setupCode(ps)}),
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		var err error
+		if tlsOn {
+			err = srv.ListenAndServeTLS(cfg.TLSCert, cfg.TLSKey)
+		} else {
+			err = srv.ListenAndServe()
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	select {
+	case <-sig:
+	case err := <-errCh:
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(ctx)
+	return nil
+}
+
+func randomPassword() string {
+	const alphabet = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	for i := range b {
+		b[i] = alphabet[int(b[i])%len(alphabet)]
+	}
+	return string(b)
+}
+
+func cmdUser(args []string) error {
+	fs := flag.NewFlagSet("user", flag.ExitOnError)
+	data := dataFlag(fs)
+	pos, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) == 0 {
+		return fmt.Errorf("usage: gsagent user add|list|reset-password|remove [NAME]")
+	}
+	ps, err := panel.LoadStore(*data)
+	if err != nil {
+		return err
+	}
+	needName := func() error {
+		if len(pos) != 2 {
+			return fmt.Errorf("usage: gsagent user %s NAME", pos[0])
+		}
+		return nil
+	}
+	switch pos[0] {
+	case "add", "create":
+		if err := needName(); err != nil {
+			return err
+		}
+		pw := randomPassword()
+		if err := ps.AddUser(pos[1], pw); err != nil {
+			return err
+		}
+		fmt.Printf("User %q created. Password (change it in the panel under your account):\n\n%s\n", pos[1], pw)
+	case "reset-password", "passwd":
+		if err := needName(); err != nil {
+			return err
+		}
+		pw := randomPassword()
+		if err := ps.SetPassword(pos[1], pw); err != nil {
+			return err
+		}
+		fmt.Printf("New password for %q:\n\n%s\n", pos[1], pw)
+	case "list":
+		tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(tw, "USERNAME\tCREATED")
+		for _, u := range ps.Get().Users {
+			fmt.Fprintf(tw, "%s\t%s\n", u.Username, u.CreatedAt.Local().Format("2006-01-02 15:04"))
+		}
+		tw.Flush()
+	case "remove", "delete":
+		if err := needName(); err != nil {
+			return err
+		}
+		if err := ps.RemoveUser(pos[1]); err != nil {
+			return err
+		}
+		fmt.Printf("User %q removed.\n", pos[1])
+	default:
+		return fmt.Errorf("unknown user command %q", pos[0])
+	}
 	return nil
 }
 

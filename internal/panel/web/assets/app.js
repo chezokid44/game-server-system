@@ -1,0 +1,1090 @@
+// Game Server Panel: a small single-page app with no build step.
+// All agent calls go through the panel at /panel/api/agents/{host}/api/v1/...
+"use strict";
+
+// ---------- DOM helpers ----------
+
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+      else if (k === "class") el.className = v;
+      else if (k === "style") el.style.cssText = v; // CSSOM: allowed by the CSP, unlike style attributes
+      else if (k === "value") el.value = v;
+      else if (k === "checked") el.checked = !!v;
+      else if (k === "disabled") el.disabled = !!v;
+      else el.setAttribute(k, v === true ? "" : v);
+    }
+  }
+  append(el, children);
+  return el;
+}
+function append(el, children) {
+  for (const c of children.flat(Infinity)) {
+    if (c === undefined || c === null || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+function clear(el) { while (el.firstChild) el.removeChild(el.firstChild); return el; }
+const enc = encodeURIComponent;
+
+// ---------- formatting ----------
+
+function fmtBytes(n) {
+  if (!n && n !== 0) return "";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i === 0 ? n : n.toFixed(n < 10 ? 1 : 0)) + " " + u[i];
+}
+function fmtDuration(s) {
+  if (!s) return "";
+  const d = Math.floor(s / 86400), hh = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  if (d) return `${d}d ${hh}h`;
+  if (hh) return `${hh}h ${m}m`;
+  if (m) return `${m}m`;
+  return `${Math.floor(s)}s`;
+}
+function fmtTime(t) {
+  if (!t) return "";
+  const d = new Date(t);
+  return d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+function fmtClock(t) {
+  return new Date(t).toLocaleTimeString(undefined, { hour12: false });
+}
+const STATE_LABEL = {
+  not_installed: "Not installed", installing: "Installing", stopped: "Stopped", starting: "Starting",
+  running: "Running", stopping: "Stopping", crashed: "Crashed", restoring: "Restoring",
+};
+function stateBadge(state) {
+  return h("span", { class: "badge " + state }, STATE_LABEL[state] || state);
+}
+
+// ---------- toasts and dialogs ----------
+
+function toast(msg, isError) {
+  const t = h("div", { class: "toast" + (isError ? " error" : ""), role: isError ? "alert" : "status" }, msg);
+  document.getElementById("toasts").append(t);
+  setTimeout(() => t.remove(), isError ? 7000 : 3500);
+}
+
+function modal(build) {
+  return new Promise((resolve) => {
+    const bg = h("div", { class: "modal-bg" });
+    const box = h("div", { class: "modal", role: "dialog", "aria-modal": "true" });
+    const close = (v) => { bg.remove(); document.removeEventListener("keydown", onKey); resolve(v); };
+    const onKey = (e) => { if (e.key === "Escape") close(null); };
+    document.addEventListener("keydown", onKey);
+    bg.addEventListener("mousedown", (e) => { if (e.target === bg) close(null); });
+    build(box, close);
+    bg.append(box);
+    document.body.append(bg);
+    const f = box.querySelector("input, button.primary, button.danger");
+    if (f) f.focus();
+  });
+}
+
+function confirmBox(title, text, okLabel, danger) {
+  return modal((box, close) => {
+    append(box, [
+      h("h2", null, title),
+      h("p", null, text),
+      h("div", { class: "row" },
+        h("button", { onclick: () => close(false) }, "Cancel"),
+        h("button", { class: danger ? "danger solid" : "primary", onclick: () => close(true) }, okLabel)),
+    ]);
+  });
+}
+
+// ---------- API ----------
+
+class ApiError extends Error {
+  constructor(status, msg) { super(msg); this.status = status; }
+}
+
+async function api(method, path, body) {
+  const opts = { method, headers: { "X-Panel-Request": "1" }, credentials: "same-origin" };
+  if (body !== undefined) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  let res;
+  try {
+    res = await fetch(path, opts);
+  } catch (e) {
+    throw new ApiError(0, "Cannot reach the panel. Check your connection.");
+  }
+  if (res.status === 401 && !path.startsWith("/panel/api/login") && !path.startsWith("/panel/api/setup")) {
+    state.user = null;
+    route();
+    throw new ApiError(401, "Your session ended. Please sign in again.");
+  }
+  if (res.status === 204) return null;
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
+  if (!res.ok) throw new ApiError(res.status, (data && data.error) || `Request failed (${res.status})`);
+  return data;
+}
+const agentPath = (host, p) => `/panel/api/agents/${enc(host)}/api/v1${p}`;
+const agentApi = (host, method, p, body) => api(method, agentPath(host, p), body);
+
+// ---------- app state and routing ----------
+
+const state = { user: null, version: "", setupNeeded: false, setupAllowed: false };
+let cleanups = [];
+function onCleanup(fn) { cleanups.push(fn); }
+function runCleanups() { cleanups.forEach((f) => { try { f(); } catch { /* ignore */ } }); cleanups = []; }
+function every(ms, fn) { const id = setInterval(fn, ms); onCleanup(() => clearInterval(id)); }
+
+const app = document.getElementById("app");
+
+async function start() {
+  try {
+    const s = await api("GET", "/panel/api/session");
+    state.version = s.version;
+    state.setupNeeded = s.setup_needed;
+    state.setupAllowed = s.setup_allowed;
+    state.user = s.signed_in ? s.user : null;
+  } catch (e) {
+    clear(app).append(h("div", { class: "boot" }, e.message));
+    return;
+  }
+  window.addEventListener("hashchange", route);
+  route();
+}
+
+function route() {
+  runCleanups();
+  if (!state.user) {
+    return state.setupNeeded ? setupPage() : loginPage();
+  }
+  const parts = (location.hash.replace(/^#\/?/, "") || "").split("/").map(decodeURIComponent);
+  const page = parts[0] || "";
+  const pages = {
+    "": () => serversPage(),
+    "new": () => newServerPage(new URLSearchParams(location.hash.split("?")[1] || "").get("host")),
+    "server": () => serverPage(parts[1], parts[2], (parts[3] || "console").split("?")[0]),
+    "hosts": () => hostsPage(),
+    "users": () => usersPage(),
+    "account": () => accountPage(),
+  };
+  const fn = pages[page.split("?")[0]];
+  if (!fn) { location.hash = "#/"; return; }
+  fn();
+}
+
+function shell(active, ...content) {
+  const link = (href, label, key) => h("a", { href, class: active === key ? "active" : "" }, label);
+  const main = h("main", { class: "main" }, content);
+  clear(app).append(
+    h("header", { class: "topbar" },
+      h("a", { class: "brand", href: "#/" }, h("div", { class: "logo" }), h("span", null, "Game Server Panel")),
+      h("nav", { class: "nav" },
+        link("#/", "Servers", "servers"),
+        link("#/hosts", "Hosts", "hosts"),
+        link("#/users", "Users", "users")),
+      h("div", { class: "usermenu" },
+        h("a", { href: "#/account", class: "btn small", title: "Account" }, state.user),
+        h("button", { class: "small", onclick: logout }, "Sign out"))),
+    main);
+  return main;
+}
+
+async function logout() {
+  try { await api("POST", "/panel/api/logout"); } catch { /* ignore */ }
+  state.user = null;
+  location.hash = "#/";
+  route();
+}
+
+// ---------- sign-in and setup ----------
+
+function authCard(title, subtitle, form) {
+  clear(app).append(h("div", { class: "auth" },
+    h("div", null,
+      h("div", { class: "brand" }, h("div", { class: "logo" }), "Game Server Panel"),
+      h("div", { class: "card" }, h("div", { class: "card-body" },
+        h("h2", null, title), subtitle ? h("p", { class: "muted" }, subtitle) : null, form)),
+      h("p", { class: "muted small", style: "text-align:center" }, state.version ? `gsagent ${state.version}` : ""))));
+}
+
+function loginPage() {
+  const err = h("div", { class: "error-box hidden" });
+  const user = h("input", { name: "username", autocomplete: "username", required: true });
+  const pass = h("input", { name: "password", type: "password", autocomplete: "current-password", required: true });
+  const btn = h("button", { class: "primary", type: "submit" }, "Sign in");
+  const form = h("form", {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      btn.disabled = true;
+      err.classList.add("hidden");
+      try {
+        const r = await api("POST", "/panel/api/login", { username: user.value, password: pass.value });
+        state.user = r.user;
+        route();
+      } catch (ex) {
+        err.textContent = ex.message;
+        err.classList.remove("hidden");
+        btn.disabled = false;
+        pass.select();
+      }
+    },
+  }, err,
+  h("div", { class: "field" }, h("label", null, "Username"), user),
+  h("div", { class: "field" }, h("label", null, "Password"), pass),
+  btn);
+  authCard("Sign in", null, form);
+  user.focus();
+}
+
+function setupPage() {
+  if (!state.setupAllowed) {
+    authCard("No users yet", null, h("div", null,
+      h("p", null, "Create the first panel user on the machine running the panel:"),
+      h("pre", { class: "note mono" }, "gsagent user add admin"),
+      h("p", { class: "muted" }, "It prints a password you can change after signing in. Then reload this page.")));
+    return;
+  }
+  const err = h("div", { class: "error-box hidden" });
+  const code = h("input", { name: "code", autocomplete: "off", placeholder: "ABCD-1234", required: true });
+  const user = h("input", { name: "username", autocomplete: "username", value: "admin", required: true });
+  const pass = h("input", { name: "password", type: "password", autocomplete: "new-password", required: true, minlength: "8" });
+  const pass2 = h("input", { name: "password2", type: "password", autocomplete: "new-password", required: true });
+  const btn = h("button", { class: "primary", type: "submit" }, "Create account");
+  const form = h("form", {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      err.classList.add("hidden");
+      if (pass.value !== pass2.value) {
+        err.textContent = "The passwords don't match.";
+        err.classList.remove("hidden");
+        return;
+      }
+      btn.disabled = true;
+      try {
+        const r = await api("POST", "/panel/api/setup", { code: code.value, username: user.value, password: pass.value });
+        state.user = r.user;
+        state.setupNeeded = false;
+        location.hash = "#/";
+        route();
+        toast("Welcome! Your admin account is ready.");
+      } catch (ex) {
+        err.textContent = ex.message;
+        err.classList.remove("hidden");
+        btn.disabled = false;
+      }
+    },
+  }, err,
+  h("div", { class: "field" }, h("label", null, "Setup code"), code,
+    h("div", { class: "help" }, "Printed in the console where gsagent is running.")),
+  h("div", { class: "field" }, h("label", null, "Username"), user),
+  h("div", { class: "field" }, h("label", null, "Password"), pass, h("div", { class: "help" }, "At least 8 characters.")),
+  h("div", { class: "field" }, h("label", null, "Repeat password"), pass2),
+  btn);
+  authCard("Set up the panel", "Create the first admin account.", form);
+  code.focus();
+}
+
+// ---------- servers list ----------
+
+async function loadHosts() {
+  return api("GET", "/panel/api/agents");
+}
+
+function serverActions(host, s, after) {
+  const act = async (action, label) => {
+    try {
+      await agentApi(host, "POST", `/servers/${enc(s.id)}/${action}`);
+      toast(`${label}: ${s.name}`);
+    } catch (e) { toast(e.message, true); }
+    after && after();
+  };
+  const st = s.state;
+  const out = [];
+  if (st === "stopped" || st === "crashed") out.push(h("button", { class: "small", onclick: () => act("start", "Starting") }, "Start"));
+  if (st === "running" || st === "starting") out.push(h("button", { class: "small", onclick: () => act("stop", "Stopping") }, "Stop"));
+  if (st === "not_installed") out.push(h("button", { class: "small", onclick: () => act("install", "Installing") }, "Install"));
+  return out;
+}
+
+function portsText(s) {
+  return (s.ports || []).map((p) => `${p.port}/${p.protocol}`).join(", ");
+}
+
+function serversPage() {
+  const main = shell("servers",
+    h("div", { class: "page-head" }, h("h1", null, "Servers"), h("div", { class: "spacer" }),
+      h("a", { class: "btn primary", href: "#/new" }, "+ New server")));
+  const body = h("div", null, h("div", { class: "card" }, h("div", { class: "empty" }, "Loading…")));
+  main.append(body);
+  let hosts = [];
+  let alive = true;
+  onCleanup(() => { alive = false; });
+
+  async function refreshHosts() {
+    try { hosts = await loadHosts(); } catch (e) { if (e.status !== 401) toast(e.message, true); }
+  }
+  async function refresh() {
+    const lists = await Promise.all(hosts.map(async (a) => {
+      if (!a.online) return { host: a, error: a.error };
+      try { return { host: a, servers: await agentApi(a.id, "GET", "/servers") }; } catch (e) { return { host: a, error: e.message }; }
+    }));
+    if (!alive) return;
+    render(lists);
+  }
+  function render(lists) {
+    clear(body);
+    if (!lists.length) {
+      body.append(h("div", { class: "card" }, h("div", { class: "empty" },
+        h("h3", null, "No hosts yet"), h("p", null, "Add a machine running gsagent on the Hosts page."),
+        h("a", { class: "btn primary", href: "#/hosts" }, "Add a host"))));
+      return;
+    }
+    const multi = lists.length > 1;
+    for (const { host, servers, error } of lists) {
+      const block = h("section", { class: "host-block" });
+      if (multi || error) {
+        block.append(h("div", { class: "host-title" },
+          h("h2", null, host.name),
+          h("span", { class: "badge " + (host.online ? "online" : "offline") }, host.online ? "Online" : "Offline"),
+          host.system ? h("span", { class: "muted small" }, `${host.system.hostname} · ${host.system.os}/${host.system.arch}`) : null));
+      }
+      if (error) {
+        block.append(h("div", { class: "card" }, h("div", { class: "card-body" }, h("div", { class: "error-box" }, error),
+          h("a", { href: "#/hosts" }, "Check the host settings"))));
+      } else if (!servers.length) {
+        block.append(h("div", { class: "card" }, h("div", { class: "empty" },
+          h("h3", null, "No servers yet"), h("p", null, "Create a game server from a template."),
+          h("a", { class: "btn primary", href: "#/new?host=" + enc(host.id) }, "+ New server"))));
+      } else {
+        const rows = servers.map((s) => h("tr", null,
+          h("td", { class: "name-cell" },
+            h("a", { href: `#/server/${enc(host.id)}/${enc(s.id)}` }, s.name),
+            h("div", { class: "muted" }, s.template_name || s.template)),
+          h("td", null, stateBadge(s.state)),
+          h("td", { class: "mono hide-sm" }, portsText(s)),
+          h("td", { class: "hide-sm" }, fmtDuration(s.uptime_seconds)),
+          h("td", { class: "hide-sm" }, fmtBytes(s.memory_bytes)),
+          h("td", { class: "actions" }, serverActions(host.id, s, refresh),
+            h("a", { class: "btn small", href: `#/server/${enc(host.id)}/${enc(s.id)}` }, "Open"))));
+        block.append(h("div", { class: "card table-wrap" }, h("table", null,
+          h("thead", null, h("tr", null, h("th", null, "Server"), h("th", null, "State"),
+            h("th", { class: "hide-sm" }, "Ports"), h("th", { class: "hide-sm" }, "Uptime"),
+            h("th", { class: "hide-sm" }, "Memory"), h("th", null))),
+          h("tbody", null, rows))));
+      }
+      body.append(block);
+    }
+  }
+  (async () => { await refreshHosts(); await refresh(); })();
+  every(4000, refresh);
+  every(30000, refreshHosts);
+}
+
+// ---------- settings form (create and edit) ----------
+
+function settingInput(s, value) {
+  const id = "set-" + s.key;
+  const val = value ?? s.default ?? "";
+  if (s.type === "bool") {
+    const input = h("input", { type: "checkbox", id, checked: val === "true" });
+    return { el: h("div", { class: "check" }, input, h("div", null, h("label", { for: id }, h("strong", null, s.label || s.key)),
+      s.description ? h("div", { class: "help" }, s.description) : null)), get: () => input.checked ? "true" : "false" };
+  }
+  let input;
+  if (s.type === "select") {
+    input = h("select", { id }, (s.options || []).map((o) => h("option", { value: o }, o)));
+    input.value = val;
+  } else {
+    input = h("input", { id, type: s.type === "int" ? "number" : "text", value: val, placeholder: s.default || "" });
+  }
+  return { el: h("div", { class: "field" }, h("label", { for: id }, s.label || s.key), input,
+    s.description ? h("div", { class: "help" }, s.description) : null), get: () => input.value };
+}
+
+function buildSettingsForm(tpl, current) {
+  const fields = {};
+  const bools = [], others = [];
+  for (const s of tpl.settings || []) {
+    const f = settingInput(s, current ? current[s.key] : undefined);
+    fields[s.key] = f;
+    (s.type === "bool" ? bools : others).push(f.el);
+  }
+  return { el: h("div", null, h("div", { class: "form-grid" }, others), bools), fields };
+}
+
+function buildPortsForm(tpl, current) {
+  const inputs = {};
+  const els = (tpl.ports || []).map((p) => {
+    const input = h("input", { type: "number", min: "1", max: "65535", value: current ? current[p.name] : "", placeholder: current ? "" : `auto (${p.default})` });
+    inputs[p.name] = input;
+    return h("div", { class: "field" }, h("label", null, `${p.name} port (${p.protocol || "tcp"})`), input,
+      p.description ? h("div", { class: "help" }, p.description) : null);
+  });
+  return {
+    el: h("div", { class: "form-grid" }, els),
+    get: () => {
+      const out = {};
+      for (const [k, i] of Object.entries(inputs)) if (i.value) out[k] = parseInt(i.value, 10);
+      return out;
+    },
+  };
+}
+
+// ---------- new server ----------
+
+async function newServerPage(preHost) {
+  const main = shell("servers",
+    h("div", { class: "crumb" }, h("a", { href: "#/" }, "Servers"), " / New"),
+    h("div", { class: "page-head" }, h("h1", null, "New server")));
+  const body = h("div", { class: "stack" }, h("div", { class: "muted" }, "Loading…"));
+  main.append(body);
+  let hosts;
+  try { hosts = (await loadHosts()).filter((a) => a.online); } catch (e) { clear(body).append(h("div", { class: "error-box" }, e.message)); return; }
+  if (!hosts.length) {
+    clear(body).append(h("div", { class: "card" }, h("div", { class: "empty" }, h("h3", null, "No host is online"),
+      h("a", { href: "#/hosts" }, "Check your hosts"))));
+    return;
+  }
+  const hostSel = h("select", null, hosts.map((a) => h("option", { value: a.id }, a.name)));
+  if (preHost && hosts.some((a) => a.id === preHost)) hostSel.value = preHost;
+  const tplBox = h("div", { class: "templates" });
+  const formBox = h("div");
+  let templates = [];
+  let chosen = null;
+
+  async function loadTemplates() {
+    clear(tplBox).append(h("div", { class: "muted" }, "Loading games…"));
+    clear(formBox);
+    chosen = null;
+    try { templates = await agentApi(hostSel.value, "GET", "/templates"); } catch (e) { clear(tplBox).append(h("div", { class: "error-box" }, e.message)); return; }
+    clear(tplBox);
+    for (const t of templates) {
+      const b = h("button", { type: "button", class: "tpl", onclick: () => pick(t, b) },
+        h("strong", null, t.name), h("div", { class: "muted" }, t.description || t.id));
+      tplBox.append(b);
+    }
+    if (templates.length === 1) tplBox.firstChild.click();
+  }
+
+  function pick(t, btn) {
+    chosen = t;
+    tplBox.querySelectorAll(".tpl").forEach((b) => b.classList.remove("selected"));
+    btn.classList.add("selected");
+    const err = h("div", { class: "error-box hidden" });
+    const name = h("input", { required: true, placeholder: "e.g. Survival", maxlength: "64" });
+    const settings = buildSettingsForm(t);
+    const ports = buildPortsForm(t);
+    const autoStart = h("input", { type: "checkbox", id: "auto-start" });
+    const restart = h("input", { type: "checkbox", id: "restart", checked: true });
+    const install = h("input", { type: "checkbox", id: "install", checked: true });
+    const submit = h("button", { class: "primary", type: "submit" }, "Create server");
+    const reqs = (t.requires || []).map((r) => h("div", { class: "warn-box small" }, r.message));
+    const form = h("form", {
+      onsubmit: async (e) => {
+        e.preventDefault();
+        err.classList.add("hidden");
+        const set = {};
+        for (const s of t.settings || []) {
+          const v = settings.fields[s.key].get();
+          if (v !== (s.default ?? "")) set[s.key] = v;
+        }
+        submit.disabled = true;
+        try {
+          const s = await agentApi(hostSel.value, "POST", "/servers", {
+            name: name.value.trim(), template: t.id, settings: set, ports: ports.get(),
+            auto_start: autoStart.checked, restart_on_crash: restart.checked, install: install.checked,
+          });
+          toast(`Created ${s.name}`);
+          location.hash = `#/server/${enc(hostSel.value)}/${enc(s.id)}/console`;
+        } catch (ex) {
+          err.textContent = ex.message;
+          err.classList.remove("hidden");
+          submit.disabled = false;
+          err.scrollIntoView({ block: "center" });
+        }
+      },
+    },
+    h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", { style: "margin:0" }, t.name),
+      t.website ? h("a", { href: t.website, target: "_blank", rel: "noopener noreferrer", class: "small" }, "Website") : null),
+    h("div", { class: "card-body" }, err, reqs.length ? h("div", { class: "stack", style: "margin-bottom:14px" }, reqs) : null,
+      h("div", { class: "field" }, h("label", null, "Server name"), name),
+      h("h3", null, "Settings"), settings.el,
+      (t.ports || []).length ? [h("h3", null, "Ports"), h("p", { class: "muted small" }, "Leave empty to pick a free port automatically."), ports.el] : null,
+      h("h3", null, "Options"),
+      h("div", { class: "check" }, install, h("label", { for: "install" }, "Download and install now")),
+      h("div", { class: "check" }, autoStart, h("label", { for: "auto-start" }, "Start when the agent starts")),
+      h("div", { class: "check" }, restart, h("label", { for: "restart" }, "Restart if it crashes")),
+      h("div", { class: "row" }, submit))));
+    clear(formBox).append(form);
+    name.focus();
+  }
+
+  hostSel.addEventListener("change", loadTemplates);
+  clear(body).append(
+    hosts.length > 1 ? h("div", { class: "card" }, h("div", { class: "card-body" },
+      h("div", { class: "field", style: "margin:0;max-width:360px" }, h("label", null, "Host"), hostSel))) : null,
+    h("div", null, h("h2", null, "Choose a game"), tplBox),
+    formBox);
+  loadTemplates();
+}
+
+// ---------- server page ----------
+
+function serverPage(host, id, tab) {
+  const base = `#/server/${enc(host)}/${enc(id)}`;
+  const title = h("h1", null, id);
+  const badge = h("span");
+  const sub = h("div", { class: "sub" });
+  const actions = h("div", { class: "row" });
+  const tabs = [["console", "Console"], ["saves", "Saves"], ["settings", "Settings"], ["details", "Details"]];
+  const content = h("div");
+  shell("servers",
+    h("div", { class: "crumb" }, h("a", { href: "#/" }, "Servers"), " / ", h("span", { class: "host-name" }, host)),
+    h("div", { class: "page-head" }, h("div", null, h("div", { class: "row" }, title, badge), sub),
+      h("div", { class: "spacer" }), actions),
+    h("nav", { class: "tabs" }, tabs.map(([k, l]) => h("a", { href: `${base}/${k}`, class: tab === k ? "active" : "" }, l))),
+    content);
+
+  const ctx = { host, id, status: null, template: null, listeners: [] };
+  let alive = true;
+  onCleanup(() => { alive = false; });
+
+  async function refresh() {
+    try {
+      const s = await agentApi(host, "GET", `/servers/${enc(id)}`);
+      if (!alive) return;
+      const changed = !ctx.status || ctx.status.state !== s.state;
+      ctx.status = s;
+      title.textContent = s.name;
+      document.title = `${s.name} · Game Server Panel`;
+      clear(badge).append(stateBadge(s.state));
+      clear(sub).append(s.template_name || s.template, s.ports && s.ports.length ? ` · port ${portsText(s)}` : "");
+      if (changed) renderActions();
+      ctx.listeners.forEach((f) => f(s, changed));
+    } catch (e) {
+      if (e.status === 404) { toast("That server no longer exists.", true); location.hash = "#/"; }
+      else if (alive && e.status !== 401) clear(sub).append(h("span", { class: "badge offline" }, e.message));
+    }
+  }
+  ctx.refresh = refresh;
+
+  async function act(action, label, confirmText) {
+    if (confirmText && !(await confirmBox(label + "?", confirmText, label, true))) return;
+    try {
+      await agentApi(host, "POST", `/servers/${enc(id)}/${action}`);
+    } catch (e) { toast(e.message, true); }
+    refresh();
+  }
+  function renderActions() {
+    const st = ctx.status.state;
+    const b = (label, fn, cls) => h("button", { class: cls || "", onclick: fn }, label);
+    clear(actions);
+    if (st === "not_installed") actions.append(b("Install", () => act("install", "Install"), "primary"));
+    if (st === "installing") actions.append(b("Cancel install", () => act("cancel", "Cancel install")));
+    if (st === "stopped" || st === "crashed") actions.append(b("Start", () => act("start", "Start"), "primary"));
+    if (st === "running" || st === "starting") {
+      actions.append(b("Stop", () => act("stop", "Stop")), b("Restart", () => act("restart", "Restart")));
+    }
+    if (st === "running" || st === "starting" || st === "stopping") {
+      actions.append(b("Kill", () => act("kill", "Kill", "The game server is stopped immediately without saving. Use Stop for a clean shutdown."), "danger"));
+    }
+    if (st === "stopped" || st === "crashed") {
+      actions.append(b(ctx.status.installed ? "Reinstall" : "Install", () => act("install", ctx.status.installed ? "Reinstall" : "Install",
+        ctx.status.installed ? "Downloads the game files again (updating to the configured version). Saves and settings are kept." : null)));
+    }
+  }
+
+  (async () => {
+    await refresh();
+    if (!ctx.status || !alive) return;
+    try { ctx.template = await agentApi(host, "GET", `/templates/${enc(ctx.status.template)}`); } catch { ctx.template = null; }
+    loadHostName();
+    if (!alive) return;
+    ({ console: consoleTab, saves: savesTab, settings: settingsTab, details: detailsTab }[tab] || consoleTab)(content, ctx);
+  })();
+  every(2500, refresh);
+
+  async function loadHostName() {
+    try {
+      const hs = await loadHosts();
+      const a = hs.find((x) => x.id === host);
+      if (a) document.querySelectorAll(".host-name").forEach((e) => { e.textContent = a.name; });
+    } catch { /* ignore */ }
+  }
+}
+
+function consoleTab(el, ctx) {
+  const out = h("pre", { class: "console", tabindex: "0", "aria-label": "Server console" });
+  const input = h("input", { placeholder: "Type a console command and press Enter", autocomplete: "off", spellcheck: "false" });
+  const send = h("button", { type: "submit" }, "Send");
+  const live = h("span", { class: "badge" }, "Connecting");
+  const follow = h("input", { type: "checkbox", id: "follow", checked: true });
+  const history = [];
+  let hIdx = 0;
+  const form = h("form", {
+    class: "console-input",
+    onsubmit: async (e) => {
+      e.preventDefault();
+      const cmd = input.value.trim();
+      if (!cmd) return;
+      history.push(cmd);
+      hIdx = history.length;
+      input.value = "";
+      try { await agentApi(ctx.host, "POST", `/servers/${enc(ctx.id)}/command`, { command: cmd }); } catch (ex) { toast(ex.message, true); }
+    },
+  }, input, send);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowUp" && hIdx > 0) { hIdx--; input.value = history[hIdx]; e.preventDefault(); }
+    if (e.key === "ArrowDown") { hIdx = Math.min(history.length, hIdx + 1); input.value = history[hIdx] || ""; e.preventDefault(); }
+  });
+  const clearBtn = h("button", { class: "small", onclick: () => clear(out) }, "Clear view");
+  append(el, [h("div", { class: "console-bar" }, live,
+    h("label", { class: "row small", for: "follow" }, follow, "Follow output"), h("div", { class: "spacer" }), clearBtn), out, form]);
+
+  function setEnabled(s) {
+    const ok = s.state === "running" || s.state === "starting";
+    input.disabled = send.disabled = !ok;
+    input.placeholder = ok ? "Type a console command and press Enter" : "Start the server to send commands";
+  }
+  setEnabled(ctx.status);
+  ctx.listeners.push((s) => setEnabled(s));
+
+  let lastSeq = 0;
+  const MAX_LINES = 2000;
+  function addLine(l) {
+    if (l.seq <= lastSeq) return;
+    lastSeq = l.seq;
+    const atBottom = out.scrollHeight - out.scrollTop - out.clientHeight < 40;
+    out.append(h("div", { class: "l-" + l.stream }, h("span", { class: "t" }, fmtClock(l.time)), l.stream === "stdin" ? "> " + l.text : l.text));
+    while (out.childElementCount > MAX_LINES) out.firstChild.remove();
+    if (follow.checked && atBottom) out.scrollTop = out.scrollHeight;
+  }
+
+  let es = null;
+  let retry = null;
+  function connect() {
+    es = new EventSource(agentPath(ctx.host, `/servers/${enc(ctx.id)}/logs/stream?lines=500`));
+    es.addEventListener("open", () => { live.className = "badge online"; live.textContent = "Live"; });
+    es.addEventListener("log", (e) => {
+      try { addLine(JSON.parse(e.data)); } catch { /* ignore */ }
+      if (follow.checked) out.scrollTop = out.scrollHeight;
+    });
+    es.addEventListener("error", () => {
+      live.className = "badge offline";
+      live.textContent = "Reconnecting";
+      es.close();
+      clearTimeout(retry);
+      retry = setTimeout(connect, 3000);
+    });
+  }
+  connect();
+  onCleanup(() => { clearTimeout(retry); if (es) es.close(); });
+  if (!input.disabled) input.focus();
+}
+
+function savesTab(el, ctx) {
+  const t = ctx.template || {};
+  const sv = t.saves || {};
+  const exts = sv.file_extensions || [];
+  const accept = [".zip", ...exts].join(",");
+  const listBox = h("div", { class: "card table-wrap" }, h("div", { class: "empty" }, "Loading…"));
+  const nameIn = h("input", { placeholder: "Optional name, e.g. Before the update", maxlength: "200" });
+  const fileIn = h("input", { type: "file", accept, required: true });
+  const upBtn = h("button", { class: "primary", type: "submit" }, "Upload");
+  const prog = h("div", { class: "progress hidden" }, h("div"));
+  const backupBtn = h("button", { onclick: backup }, "Back up now");
+  const hint = [
+    "Upload a .zip of the save folder",
+    sv.marker ? ` (it is found by its ${sv.marker} file, so a zipped world folder works as is)` : "",
+    exts.length ? `, or a single ${exts.join(" / ")} file` : "",
+    ".",
+  ].join("");
+
+  append(el, [
+    h("div", { class: "grid2" },
+      h("div", { class: "card" }, h("div", { class: "card-body" },
+        h("h2", null, "Upload a save"),
+        h("form", { onsubmit: upload },
+          h("div", { class: "field" }, h("label", null, "File"), fileIn, h("div", { class: "help" }, hint)),
+          h("div", { class: "field" }, h("label", null, "Name"), nameIn),
+          h("div", { class: "row" }, upBtn), prog))),
+      h("div", { class: "card" }, h("div", { class: "card-body" },
+        h("h2", null, "Back up and restore"),
+        h("p", { class: "muted" }, "Back up the current save at any time, even while the server runs. To restore a save, stop the server first. The current save is backed up automatically before every restore, so a restore can be undone."),
+        backupBtn))),
+    h("h2", { style: "margin-top:22px" }, "Saves"),
+    listBox,
+  ]);
+
+  async function load() {
+    let saves;
+    try { saves = await agentApi(ctx.host, "GET", `/servers/${enc(ctx.id)}/saves`); } catch (e) { clear(listBox).append(h("div", { class: "card-body" }, h("div", { class: "error-box" }, e.message))); return; }
+    clear(listBox);
+    if (!saves.length) { listBox.append(h("div", { class: "empty" }, "No saves yet. Upload one or back up the current save.")); return; }
+    const stopped = ["stopped", "crashed"].includes(ctx.status.state);
+    const kinds = { upload: "Uploaded", backup: "Backup", auto: "Auto backup" };
+    listBox.append(h("table", null,
+      h("thead", null, h("tr", null, h("th", null, "Name"), h("th", null, "Type"), h("th", { class: "hide-sm" }, "Size"), h("th", { class: "hide-sm" }, "Created"), h("th"))),
+      h("tbody", null, saves.map((s) => h("tr", null,
+        h("td", { class: "name-cell" }, h("strong", null, s.name), h("div", { class: "muted mono" }, s.filename)),
+        h("td", null, h("span", { class: "badge plain" }, kinds[s.kind] || s.kind)),
+        h("td", { class: "hide-sm" }, fmtBytes(s.size_bytes)),
+        h("td", { class: "hide-sm" }, fmtTime(s.created_at)),
+        h("td", { class: "actions" },
+          h("a", { class: "btn small", href: agentPath(ctx.host, `/servers/${enc(ctx.id)}/saves/${enc(s.id)}/download`), download: s.filename }, "Download"),
+          h("button", { class: "small", disabled: !stopped, title: stopped ? "" : "Stop the server to restore", onclick: () => restore(s) }, "Restore"),
+          h("button", { class: "small danger", onclick: () => del(s) }, "Delete")))))));
+  }
+  async function restore(s) {
+    if (!(await confirmBox("Restore this save?", `"${s.name}" replaces the server's current save. The current save is backed up first.`, "Restore"))) return;
+    try {
+      await agentApi(ctx.host, "POST", `/servers/${enc(ctx.id)}/saves/${enc(s.id)}/restore`);
+      toast(`Restored ${s.name}`);
+    } catch (e) { toast(e.message, true); }
+    ctx.refresh(); load();
+  }
+  async function del(s) {
+    if (!(await confirmBox("Delete this save?", `"${s.name}" is deleted permanently.`, "Delete", true))) return;
+    try { await agentApi(ctx.host, "DELETE", `/servers/${enc(ctx.id)}/saves/${enc(s.id)}`); toast("Save deleted"); } catch (e) { toast(e.message, true); }
+    load();
+  }
+  async function backup() {
+    backupBtn.disabled = true;
+    backupBtn.textContent = "Backing up…";
+    try { const s = await agentApi(ctx.host, "POST", `/servers/${enc(ctx.id)}/saves/backup`, {}); toast(`Backed up as ${s.name}`); } catch (e) { toast(e.message, true); }
+    backupBtn.disabled = false;
+    backupBtn.textContent = "Back up now";
+    load();
+  }
+  function upload(e) {
+    e.preventDefault();
+    const f = fileIn.files[0];
+    if (!f) return;
+    const fd = new FormData();
+    if (nameIn.value.trim()) fd.append("name", nameIn.value.trim());
+    fd.append("file", f);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", agentPath(ctx.host, `/servers/${enc(ctx.id)}/saves`));
+    xhr.setRequestHeader("X-Panel-Request", "1");
+    const bar = prog.firstChild;
+    prog.classList.remove("hidden");
+    bar.style.width = "0";
+    upBtn.disabled = true;
+    xhr.upload.addEventListener("progress", (ev) => { if (ev.lengthComputable) bar.style.width = (ev.loaded / ev.total * 100).toFixed(1) + "%"; });
+    xhr.addEventListener("loadend", () => {
+      upBtn.disabled = false;
+      prog.classList.add("hidden");
+      let data = null;
+      try { data = JSON.parse(xhr.responseText); } catch { /* ignore */ }
+      if (xhr.status === 201) {
+        toast(`Uploaded ${data ? data.name : f.name}`);
+        fileIn.value = ""; nameIn.value = "";
+        load();
+      } else if (xhr.status === 401) {
+        state.user = null; route();
+      } else {
+        toast((data && data.error) || `Upload failed (${xhr.status || "network error"})`, true);
+      }
+    });
+    xhr.send(fd);
+    onCleanup(() => { if (xhr.readyState !== 4) xhr.abort(); });
+  }
+  let lastState = ctx.status.state;
+  ctx.listeners.push((s) => { if (s.state !== lastState) { lastState = s.state; load(); } });
+  load();
+}
+
+function settingsTab(el, ctx) {
+  const s = ctx.status;
+  const t = ctx.template;
+  const err = h("div", { class: "error-box hidden" });
+  const name = h("input", { value: s.name, required: true, maxlength: "64" });
+  const currentPorts = {};
+  (s.ports || []).forEach((p) => { currentPorts[p.name] = p.port; });
+  const settings = t ? buildSettingsForm(t, s.settings) : null;
+  const ports = t ? buildPortsForm(t, currentPorts) : null;
+  const autoStart = h("input", { type: "checkbox", id: "auto-start", checked: s.auto_start });
+  const restart = h("input", { type: "checkbox", id: "restart", checked: s.restart_on_crash });
+  const save = h("button", { class: "primary", type: "submit" }, "Save changes");
+  const delBtn = h("button", { class: "danger", onclick: del }, "Delete server");
+  append(el, [
+    h("form", { class: "card", onsubmit: submit }, h("div", { class: "card-body" }, err,
+      h("p", { class: "note" }, "Changes apply the next time the server starts. After changing a version setting, reinstall the server."),
+      h("div", { class: "field", style: "max-width:420px" }, h("label", null, "Server name"), name),
+      settings ? [h("h3", null, "Settings"), settings.el] : h("div", { class: "error-box" }, "This server's template is missing on the host."),
+      ports && (t.ports || []).length ? [h("h3", null, "Ports"), ports.el] : null,
+      h("h3", null, "Options"),
+      h("div", { class: "check" }, autoStart, h("label", { for: "auto-start" }, "Start when the agent starts")),
+      h("div", { class: "check" }, restart, h("label", { for: "restart" }, "Restart if it crashes (up to 3 times in 10 minutes)")),
+      h("div", { class: "row" }, save))),
+    h("div", { class: "card" }, h("div", { class: "card-body" },
+      h("h2", null, "Delete server"),
+      h("p", { class: "muted" }, "Deletes the server with its game files, saves and backups. Download any saves you want to keep first. The server must be stopped."),
+      delBtn)),
+  ]);
+
+  async function submit(e) {
+    e.preventDefault();
+    err.classList.add("hidden");
+    const body = {};
+    if (name.value.trim() !== s.name) body.name = name.value.trim();
+    if (settings) {
+      const changed = {};
+      for (const def of t.settings || []) {
+        const v = settings.fields[def.key].get();
+        if (v !== (s.settings[def.key] ?? def.default ?? "")) changed[def.key] = v;
+      }
+      if (Object.keys(changed).length) body.settings = changed;
+    }
+    if (ports) {
+      const p = ports.get();
+      const changed = {};
+      for (const [k, v] of Object.entries(p)) if (v !== currentPorts[k]) changed[k] = v;
+      if (Object.keys(changed).length) body.ports = changed;
+    }
+    if (autoStart.checked !== s.auto_start) body.auto_start = autoStart.checked;
+    if (restart.checked !== s.restart_on_crash) body.restart_on_crash = restart.checked;
+    if (!Object.keys(body).length) { toast("Nothing changed"); return; }
+    save.disabled = true;
+    try {
+      const ns = await agentApi(ctx.host, "PATCH", `/servers/${enc(ctx.id)}`, body);
+      Object.assign(s, ns);
+      toast(["running", "starting"].includes(ns.state) ? "Saved. Restart the server to apply." : "Saved");
+      ctx.refresh();
+    } catch (ex) {
+      err.textContent = ex.message;
+      err.classList.remove("hidden");
+    }
+    save.disabled = false;
+  }
+  async function del() {
+    if (!(await confirmBox(`Delete ${ctx.status.name}?`, "The server, its game files, saves and backups are deleted permanently.", "Delete server", true))) return;
+    try {
+      await agentApi(ctx.host, "DELETE", `/servers/${enc(ctx.id)}`);
+      toast(`Deleted ${ctx.status.name}`);
+      location.hash = "#/";
+    } catch (e) { toast(e.message, true); }
+  }
+}
+
+function detailsTab(el, ctx) {
+  const box = h("div");
+  el.append(box);
+  function render(s) {
+    const row = (k, v) => (v === undefined || v === null || v === "") ? null : [h("dt", null, k), h("dd", null, v)];
+    clear(box).append(h("div", { class: "grid2" },
+      h("div", { class: "card" }, h("div", { class: "card-body" }, h("h2", null, "Status"), h("dl", { class: "kv" },
+        row("State", stateBadge(s.state)),
+        row("Process ID", s.pid),
+        row("Started", fmtTime(s.started_at)),
+        row("Uptime", fmtDuration(s.uptime_seconds)),
+        row("Memory", fmtBytes(s.memory_bytes)),
+        row("Last exit code", s.last_exit_code),
+        row("Last error", s.last_error),
+        row("Crash restarts (10 min)", s.recent_restarts || null)))),
+      h("div", { class: "card" }, h("div", { class: "card-body" }, h("h2", null, "Server"), h("dl", { class: "kv" },
+        row("ID", h("code", null, s.id)),
+        row("Game", s.template_name || s.template),
+        row("Template", h("code", null, s.template)),
+        row("Installed", s.installed ? fmtTime(s.installed_at) || "Yes" : "No"),
+        row("Created", fmtTime(s.created_at)),
+        row("Auto start", s.auto_start ? "On" : "Off"),
+        row("Restart on crash", s.restart_on_crash ? "On" : "Off")))),
+      h("div", { class: "card table-wrap" }, h("div", { class: "card-body" }, h("h2", null, "Ports"),
+        (s.ports || []).length ? h("table", null, h("thead", null, h("tr", null, h("th", null, "Name"), h("th", null, "Port"), h("th", null, "Protocol"), h("th", { class: "hide-sm" }, "Use"))),
+          h("tbody", null, s.ports.map((p) => h("tr", null, h("td", null, p.name), h("td", { class: "mono" }, p.port), h("td", null, p.protocol), h("td", { class: "hide-sm muted" }, p.description || ""))))) : h("p", { class: "muted" }, "None")))));
+  }
+  render(ctx.status);
+  ctx.listeners.push((s) => render(s));
+}
+
+// ---------- hosts ----------
+
+function hostsPage() {
+  const main = shell("hosts",
+    h("div", { class: "page-head" }, h("h1", null, "Hosts"), h("div", { class: "spacer" })),
+    h("p", { class: "muted", style: "margin-top:-10px" }, "Each host is a machine running gsagent. The panel can manage several hosts, on this machine, your network or a private network such as Tailscale or NetBird."));
+  const list = h("div", { class: "card table-wrap" }, h("div", { class: "empty" }, "Loading…"));
+  main.append(list, addHostCard());
+
+  async function load() {
+    let hosts;
+    try { hosts = await loadHosts(); } catch (e) { clear(list).append(h("div", { class: "card-body" }, h("div", { class: "error-box" }, e.message))); return; }
+    clear(list);
+    if (!hosts.length) { list.append(h("div", { class: "empty" }, "No hosts yet. Add one below.")); return; }
+    list.append(h("table", null,
+      h("thead", null, h("tr", null, h("th", null, "Host"), h("th", null, "Status"), h("th", { class: "hide-sm" }, "System"), h("th", { class: "hide-sm" }, "Servers"), h("th"))),
+      h("tbody", null, hosts.map((a) => h("tr", null,
+        h("td", { class: "name-cell" }, h("strong", null, a.name), h("div", { class: "muted mono" }, a.local ? "built in" : a.url)),
+        h("td", null, h("span", { class: "badge " + (a.online ? "online" : "offline") }, a.online ? "Online" : "Offline"),
+          a.error ? h("div", { class: "small", style: "color:var(--danger)" }, a.error) : null),
+        h("td", { class: "hide-sm" }, a.system ? [a.system.hostname, h("div", { class: "muted small" }, `${a.system.os}/${a.system.arch} · ${a.system.cpus} CPUs · gsagent ${a.system.version}`)] : ""),
+        h("td", { class: "hide-sm" }, a.system ? a.system.servers : ""),
+        h("td", { class: "actions" }, a.local ? h("span", { class: "muted small" }, "This machine") : [
+          h("button", { class: "small", onclick: () => edit(a) }, "Edit"),
+          h("button", { class: "small danger", onclick: () => remove(a) }, "Remove")]))))));
+  }
+
+  async function remove(a) {
+    if (!(await confirmBox(`Remove ${a.name}?`, "The panel forgets this host. Its game servers keep running and nothing on the host is deleted.", "Remove", true))) return;
+    try { await api("DELETE", `/panel/api/agents/${enc(a.id)}`); toast(`Removed ${a.name}`); } catch (e) { toast(e.message, true); }
+    load();
+  }
+
+  async function edit(a) {
+    await modal((box, close) => {
+      const err = h("div", { class: "error-box hidden" });
+      const name = h("input", { value: a.name, required: true });
+      const url = h("input", { value: a.url, required: true });
+      const token = h("input", { type: "password", placeholder: "Leave empty to keep the current token", autocomplete: "off" });
+      const insecure = h("input", { type: "checkbox", id: "edit-insecure", checked: a.insecure_tls });
+      const ok = h("button", { class: "primary", type: "submit" }, "Save");
+      append(box, h("form", {
+        onsubmit: async (e) => {
+          e.preventDefault();
+          ok.disabled = true;
+          try {
+            const r = await api("PATCH", `/panel/api/agents/${enc(a.id)}`, { name: name.value, url: url.value, token: token.value, insecure_tls: insecure.checked });
+            toast(r.online ? `Saved. ${r.name} is online.` : `Saved, but ${r.name} is not reachable: ${r.error}`, !r.online);
+            close(true);
+            load();
+          } catch (ex) { err.textContent = ex.message; err.classList.remove("hidden"); ok.disabled = false; }
+        },
+      }, h("h2", null, "Edit host"), err,
+      h("div", { class: "field" }, h("label", null, "Name"), name),
+      h("div", { class: "field" }, h("label", null, "Address"), url),
+      h("div", { class: "field" }, h("label", null, "API token"), token),
+      h("div", { class: "check" }, insecure, h("label", { for: "edit-insecure" }, "Skip HTTPS certificate check (self-signed certificate)")),
+      h("div", { class: "row" }, h("button", { type: "button", onclick: () => close(false) }, "Cancel"), ok)));
+    });
+  }
+
+  function addHostCard() {
+    const err = h("div", { class: "error-box hidden" });
+    const name = h("input", { required: true, placeholder: "e.g. Home PC" });
+    const url = h("input", { required: true, placeholder: "http://192.168.1.20:8650" });
+    const token = h("input", { type: "password", required: true, placeholder: "gsa_…", autocomplete: "off" });
+    const insecure = h("input", { type: "checkbox", id: "insecure" });
+    const btn = h("button", { class: "primary", type: "submit" }, "Add host");
+    return h("form", {
+      class: "card",
+      onsubmit: async (e) => {
+        e.preventDefault();
+        err.classList.add("hidden");
+        btn.disabled = true;
+        btn.textContent = "Connecting…";
+        try {
+          const a = await api("POST", "/panel/api/agents", { name: name.value, url: url.value, token: token.value, insecure_tls: insecure.checked });
+          toast(`Added ${a.name}`);
+          name.value = url.value = token.value = "";
+          load();
+        } catch (ex) { err.textContent = ex.message; err.classList.remove("hidden"); }
+        btn.disabled = false;
+        btn.textContent = "Add host";
+      },
+    }, h("div", { class: "card-body" },
+      h("h2", null, "Add a host"),
+      h("div", { class: "note", style: "margin-bottom:14px" },
+        "On the other machine, run ", h("code", null, "gsagent serve --listen 0.0.0.0:8650"),
+        " (or set ", h("code", null, "listen"), " in agent.json) and create a token for the panel with ",
+        h("code", null, "gsagent token create panel"), ". Use a private network such as Tailscale or NetBird, or HTTPS, between the panel and the host."),
+      err,
+      h("div", { class: "form-grid" },
+        h("div", { class: "field" }, h("label", null, "Name"), name),
+        h("div", { class: "field" }, h("label", null, "Address"), url),
+        h("div", { class: "field" }, h("label", null, "API token"), token)),
+      h("div", { class: "check" }, insecure, h("label", { for: "insecure" }, "Skip HTTPS certificate check (self-signed certificate)")),
+      btn));
+  }
+
+  load();
+  every(15000, load);
+}
+
+// ---------- users and account ----------
+
+function usersPage() {
+  const main = shell("users", h("div", { class: "page-head" }, h("h1", null, "Users")),
+    h("p", { class: "muted", style: "margin-top:-10px" }, "Everyone listed here is an admin with full access to the panel and all hosts."));
+  const list = h("div", { class: "card table-wrap" }, h("div", { class: "empty" }, "Loading…"));
+  const err = h("div", { class: "error-box hidden" });
+  const user = h("input", { required: true, autocomplete: "off" });
+  const pass = h("input", { type: "password", required: true, minlength: "8", autocomplete: "new-password" });
+  const btn = h("button", { class: "primary", type: "submit" }, "Add user");
+  main.append(list, h("form", {
+    class: "card",
+    onsubmit: async (e) => {
+      e.preventDefault();
+      err.classList.add("hidden");
+      btn.disabled = true;
+      try {
+        await api("POST", "/panel/api/users", { username: user.value, password: pass.value });
+        toast(`Added ${user.value}`);
+        user.value = pass.value = "";
+        load();
+      } catch (ex) { err.textContent = ex.message; err.classList.remove("hidden"); }
+      btn.disabled = false;
+    },
+  }, h("div", { class: "card-body" }, h("h2", null, "Add a user"), err,
+    h("div", { class: "form-grid" },
+      h("div", { class: "field" }, h("label", null, "Username"), user),
+      h("div", { class: "field" }, h("label", null, "Password"), pass, h("div", { class: "help" }, "At least 8 characters. They can change it under their account."))),
+    btn)));
+
+  async function load() {
+    let users;
+    try { users = await api("GET", "/panel/api/users"); } catch (e) { clear(list).append(h("div", { class: "card-body" }, h("div", { class: "error-box" }, e.message))); return; }
+    clear(list).append(h("table", null,
+      h("thead", null, h("tr", null, h("th", null, "Username"), h("th", null, "Created"), h("th"))),
+      h("tbody", null, users.map((u) => h("tr", null,
+        h("td", null, h("strong", null, u.username), u.username.toLowerCase() === state.user.toLowerCase() ? h("span", { class: "muted" }, " (you)") : null),
+        h("td", null, fmtTime(u.created_at)),
+        h("td", { class: "actions" }, users.length > 1 ? h("button", { class: "small danger", onclick: () => remove(u.username) }, "Remove") : null))))));
+  }
+  async function remove(name) {
+    const self = name.toLowerCase() === state.user.toLowerCase();
+    if (!(await confirmBox(`Remove ${name}?`, self ? "You are removing your own account and will be signed out." : `${name} can no longer sign in.`, "Remove", true))) return;
+    try { await api("DELETE", `/panel/api/users/${enc(name)}`); toast(`Removed ${name}`); } catch (e) { toast(e.message, true); }
+    if (self) { state.user = null; route(); return; }
+    load();
+  }
+  load();
+}
+
+function accountPage() {
+  const main = shell("", h("div", { class: "page-head" }, h("h1", null, "Your account")));
+  const err = h("div", { class: "error-box hidden" });
+  const cur = h("input", { type: "password", required: true, autocomplete: "current-password" });
+  const nw = h("input", { type: "password", required: true, minlength: "8", autocomplete: "new-password" });
+  const nw2 = h("input", { type: "password", required: true, autocomplete: "new-password" });
+  const btn = h("button", { class: "primary", type: "submit" }, "Change password");
+  main.append(h("form", {
+    class: "card", style: "max-width:460px",
+    onsubmit: async (e) => {
+      e.preventDefault();
+      err.classList.add("hidden");
+      if (nw.value !== nw2.value) { err.textContent = "The new passwords don't match."; err.classList.remove("hidden"); return; }
+      btn.disabled = true;
+      try {
+        await api("POST", "/panel/api/account/password", { current: cur.value, new: nw.value });
+        toast("Password changed. Other sign-ins were signed out.");
+        cur.value = nw.value = nw2.value = "";
+      } catch (ex) { err.textContent = ex.message; err.classList.remove("hidden"); }
+      btn.disabled = false;
+    },
+  }, h("div", { class: "card-body" },
+    h("p", null, "Signed in as ", h("strong", null, state.user), "."),
+    h("h2", null, "Change password"), err,
+    h("div", { class: "field" }, h("label", null, "Current password"), cur),
+    h("div", { class: "field" }, h("label", null, "New password"), nw),
+    h("div", { class: "field" }, h("label", null, "Repeat new password"), nw2),
+    btn)));
+}
+
+start();
