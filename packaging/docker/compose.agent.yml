@@ -1,0 +1,16 @@
+# Game server machine: game servers, API and web panel.
+# Start:  docker compose -f compose.agent.yml up -d
+# Logs (first run prints the panel setup code): docker compose -f compose.agent.yml logs
+services:
+  gsagent:
+    image: ghcr.io/chezokid44/gsagent:latest
+    restart: unless-stopped
+    # Host networking: game servers pick their ports at runtime, and the
+    # panel's Tailscale/NetBird option uses the host's network.
+    network_mode: host
+    command: ["serve", "--listen", "0.0.0.0:8650"]
+    volumes:
+      - gsagent-data:/data
+    stop_grace_period: 2m   # time to save worlds and stop game servers
+volumes:
+  gsagent-data:

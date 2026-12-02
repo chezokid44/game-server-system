@@ -1,0 +1,24 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+  if [ -n "$2" ]; then
+    # Upgrade: restart the services that are running so they use the new version.
+    if [ -d /run/systemd/system ]; then
+      for s in gsagent gsagent-panel gsagent-relay; do
+        if systemctl is-active --quiet "$s"; then systemctl restart "$s" || true; fi
+      done
+    fi
+  else
+    cat <<'MSG'
+
+Game Server Agent is installed. Start it as a service with one of:
+
+  sudo gsagent service install                 game server machine (game servers + web panel)
+  sudo gsagent service install --role relay    VPS relay
+  sudo gsagent service install --role panel    web panel only
+
+The first command prints the web panel sign-in. Guide: /usr/share/doc/gsagent/INSTALL.md
+MSG
+  fi
+fi
+exit 0

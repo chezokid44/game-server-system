@@ -24,7 +24,7 @@ Players install Tailscale and either join your tailnet or, better, you share jus
 
 Self-hosted [Headscale](https://headscale.net) works too: put its URL in **Login server**.
 
-On Linux, connecting from the panel needs the agent to run as root, or a one-time `sudo tailscale set --operator=$USER` for the user that runs gsagent. You can always run `tailscale up` yourself instead; the panel picks up the status either way.
+On Linux, connecting from the panel needs the agent to run as root, or a one-time `sudo tailscale set --operator=gsagent` for the user that runs gsagent (the install script does this when Tailscale is already installed). You can always run `tailscale up` yourself instead; the panel picks up the status either way.
 
 ## NetBird
 
@@ -56,10 +56,12 @@ Any small Linux VPS works (x64 or ARM64). On it:
 
 ```sh
 # download and unpack the Linux release for your VPS from the Releases page, then:
-sudo ./gsagent relay
+sudo ./install.sh --role relay
 ```
 
-On first run it prints what to enter in the panel:
+This installs the `gsagent-relay` service, which starts at boot. (To try it out in the foreground instead, run `sudo ./gsagent relay`.)
+
+It prints what to enter in the panel:
 
 ```
   Game Server Relay v0.3.0
@@ -81,7 +83,7 @@ Open the VPS firewall (and the provider's cloud firewall) for:
 
 With ufw: `sudo ufw allow 7835/tcp && sudo ufw allow 25565/tcp && sudo ufw allow 3979`.
 
-Running the relay as a systemd service comes with step 4. Until then run it in `tmux` or `screen`.
+Relay logs: `sudo journalctl -u gsagent-relay -f`. After editing `relay.json`, restart it with `sudo gsagent service restart --role relay`. Step-by-step setup for the whole system is in [INSTALL.md](INSTALL.md).
 
 ### 2. Connect the game server machine
 

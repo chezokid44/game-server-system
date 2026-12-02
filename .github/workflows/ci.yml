@@ -42,3 +42,126 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test -tags e2e -run E2E -v -timeout 25m ./internal/servers/
+
+  # Installs gsagent with the Linux install script and the .deb as systemd
+  # services, the way a user would.
+  install-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GSAGENT_GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build release files
+        run: ./scripts/build.sh v0.0.1-ci
+      - name: Install script (agent)
+        run: |
+          mkdir pkg && tar -xzf dist/gsagent-v0.0.1-ci-linux-amd64.tar.gz -C pkg --strip-components=1
+          sudo pkg/install.sh --role agent | tee install.log
+          grep -q "Web panel sign-in:  user admin, password" install.log
+          systemctl is-active gsagent
+          test "$(ps -o user= -C gsagent | head -n1)" = gsagent
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8650/api/v1/health && break; sleep 1; done
+          curl -fsS -o /dev/null http://127.0.0.1:8650/
+      - name: Commands run with sudo keep the data owned by the service user
+        run: |
+          sudo gsagent user add bob
+          test "$(sudo stat -c %U /var/lib/gsagent/panel.json)" = gsagent
+          sudo gsagent token create ci
+          test "$(sudo stat -c %U /var/lib/gsagent/agent.json)" = gsagent
+      - name: Re-run (update) keeps the login, adds the relay
+        run: |
+          sudo pkg/install.sh --role agent --listen 0.0.0.0:8650 | tee again.log
+          ! grep -q "password" again.log
+          sudo pkg/install.sh --role relay
+          systemctl is-active gsagent gsagent-relay
+          sudo gsagent relay info
+          sudo gsagent service status --all
+      - name: Update check against the published releases
+        run: gsagent update --check
+      - name: Uninstall
+        run: |
+          sudo pkg/install.sh --uninstall
+          ! systemctl cat gsagent 2>/dev/null
+          test ! -e /usr/local/bin/gsagent
+          test -f /var/lib/gsagent/panel.json
+      - name: .deb package
+        run: |
+          sudo dpkg -i dist/gsagent_*_amd64.deb
+          sudo gsagent service install
+          systemctl is-active gsagent
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8650/api/v1/health && break; sleep 1; done
+          sudo apt-get remove -y gsagent
+          ! systemctl is-active gsagent
+
+  install-windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory pkg | Out-Null
+          go build -ldflags "-X main.version=v0.0.1-ci" -o pkg/gsagent.exe ./cmd/gsagent
+          Copy-Item packaging/windows/install.ps1, packaging/windows/install.cmd, README.md pkg/
+          Copy-Item -Recurse docs pkg/docs
+      - name: Install as a service
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File pkg/install.ps1 -Role agent -NoPause | Tee-Object install.log
+          if (-not (Select-String -Path install.log -Pattern 'user admin, password')) { throw 'no sign-in printed' }
+          $s = Get-Service gsagent
+          if ($s.Status -ne 'Running') { throw "service is $($s.Status)" }
+          $ok = $false
+          for ($i = 0; $i -lt 30 -and -not $ok; $i++) {
+            try { Invoke-RestMethod http://127.0.0.1:8650/api/v1/health | Out-Null; $ok = $true } catch { Start-Sleep 1 }
+          }
+          if (-not $ok) { Get-Content "$env:ProgramData\GameServerAgent\logs\gsagent.log"; throw 'agent not answering' }
+          Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8650/ | Out-Null
+      - name: Restart, reinstall and status
+        shell: pwsh
+        run: |
+          & "$env:ProgramFiles\GameServerAgent\gsagent.exe" service restart
+          if ($LASTEXITCODE -ne 0) { throw 'restart failed' }
+          powershell -NoProfile -ExecutionPolicy Bypass -File pkg/install.ps1 -Role agent -NoPause
+          if ($LASTEXITCODE -ne 0) { throw 'reinstall failed' }
+          & "$env:ProgramFiles\GameServerAgent\gsagent.exe" service status --all
+          Get-Content "$env:ProgramData\GameServerAgent\logs\gsagent.log" -Tail 20
+      - name: Uninstall
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File pkg/install.ps1 -Uninstall -NoPause
+          if (Get-Service gsagent -ErrorAction SilentlyContinue) { throw 'service still installed' }
+          if (Test-Path "$env:ProgramFiles\GameServerAgent") { throw 'program folder still there' }
+
+  # Builds the Docker image and runs the real Minecraft and OpenTTD
+  # end-to-end tests inside it, so the image has every library they need.
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build image
+        run: docker build --build-arg VERSION=v0.0.1-ci -t gsagent:ci .
+      - name: Agent container answers
+        run: |
+          docker run -d --name agent -p 8650:8650 gsagent:ci
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8650/api/v1/health && break; sleep 1; done
+          docker logs agent 2>&1 | grep -q "setup code"
+          docker exec agent gsagent user add bob
+          docker run --rm gsagent:ci version
+      - name: Game servers run inside the image
+        run: |
+          CGO_ENABLED=0 go test -c -tags e2e -o e2e.test ./internal/servers/
+          docker run --rm -v "$PWD/e2e.test:/usr/local/bin/e2e.test:ro" --entrypoint e2e.test gsagent:ci \
+            -test.run E2E -test.v -test.timeout 25m

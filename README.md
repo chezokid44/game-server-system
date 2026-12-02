@@ -2,7 +2,7 @@
 
 A self-hosted manager for running multiple dedicated game servers from one machine, with a web panel for admins and private networking so nothing has to be exposed to the internet.
 
-> **Status:** steps 1 to 3 of 4 (core agent, web panel, private networking) are built. Installers and services come in the next release.
+> **Status:** v1.0: all four planned steps are done. **New here? Start with the [setup guide](docs/INSTALL.md).**
 
 ## Goals
 
@@ -20,7 +20,7 @@ A self-hosted manager for running multiple dedicated game servers from one machi
 1. **Core server agent** ✅ (v0.1.0): cross-platform service that manages game server processes from game templates (install, start/stop, ports, config), with save upload and restore, and an authenticated API.
 2. **Web panel** ✅ (v0.2.0): admin UI on top of the agent: server control, live console, save management, sign-in, several hosts from one panel.
 3. **Private networking** ✅ (v0.3.0): Tailscale, NetBird and a VPS relay (TCP and UDP), chosen per host in the web panel.
-4. **Packaging and docs:** installers and services for Windows and Linux, Docker images, and setup guides.
+4. **Packaging and docs** ✅ (v1.0.0): installers, Windows service and systemd services for every role, `.deb` packages, Docker image, `gsagent update`, and a [setup guide](docs/INSTALL.md).
 
 ## The agent (`gsagent`)
 
@@ -38,16 +38,29 @@ A self-hosted manager for running multiple dedicated game servers from one machi
 
 Built-in games: **Minecraft: Java Edition** (vanilla) and **OpenTTD**. Others can be added with a JSON template, including any Steam dedicated server through SteamCMD. See [docs/TEMPLATES.md](docs/TEMPLATES.md).
 
-### Quick start
+### Install
 
-1. Download the archive for your system from [Releases](../../releases) and unpack it.
-2. Run the agent:
-   ```sh
-   ./gsagent serve            # Linux
-   gsagent.exe serve          # Windows
-   ```
-   On first run it prints an API token and a web panel setup code.
-3. Open the web panel at `http://127.0.0.1:8650/`, enter the setup code and create your admin account. From there you can create a server from a game template, install it, start it and watch its console.
+Full walk-through, including a VPS relay or Tailscale/NetBird end to end: **[docs/INSTALL.md](docs/INSTALL.md)**.
+
+Download the file for your system from [Releases](../../releases), unpack it, then:
+
+- **Windows:** double-click `install.cmd` and choose "Game server machine".
+- **Linux:** `sudo ./install.sh` and choose "Game server machine". (Or install the `.deb`, then `sudo gsagent service install`.)
+- **Docker:** `docker compose -f packaging/docker/compose.agent.yml up -d`.
+
+The installer runs gsagent as a background service that starts at boot (a Windows service, or a systemd unit under its own `gsagent` user), prints the web panel sign-in, and on Windows opens the panel at `http://127.0.0.1:8650/`. On the VPS, choose "VPS relay" instead (`sudo ./install.sh --role relay`).
+
+| Role | Service | What it runs |
+|---|---|---|
+| Game server machine | `gsagent` | game servers, API and web panel |
+| VPS relay | `gsagent-relay` | the relay players connect to |
+| Panel only | `gsagent-panel` | the web panel for agents on other machines |
+
+Manage them with `gsagent service status|start|stop|restart [--role ...]`, and update with `gsagent update` (checks the SHA-256 checksum, replaces the program and restarts the running services).
+
+### Running it by hand
+
+`./gsagent serve` (or `gsagent.exe serve`) runs the agent in the foreground. On first run it prints an API token and a web panel setup code; open `http://127.0.0.1:8650/`, enter the code and create your admin account. Ctrl+C stops all game servers cleanly first.
 
 You can also drive the agent through its API with the token:
 ```sh
@@ -59,8 +72,6 @@ curl -H "Authorization: Bearer $TOKEN" $API/servers          # wait for "state":
 curl -H "Authorization: Bearer $TOKEN" -X POST $API/servers/<id>/start
 ```
 See [docs/API.md](docs/API.md).
-
-Stopping the agent (Ctrl+C) stops all game servers cleanly first.
 
 ### Web panel
 
@@ -114,7 +125,7 @@ Keep the API and panel on `127.0.0.1` or a private network (Tailscale or NetBird
 
 - **Minecraft:** set `accept_eula` to `true` to accept the [Minecraft EULA](https://aka.ms/MinecraftEULA). Java is downloaded automatically (Eclipse Temurin); set `java_path` to use your own. Default memory is 2 GB (`memory_mb`).
 - **OpenTTD:** Linux x64 and Windows. The free OpenGFX graphics are installed automatically. Upload a `.sav` and restore it to load that game; players need the same OpenTTD version as the server (`version` setting).
-- The agent runs in the foreground for now. Running it as a Windows service or systemd unit comes with step 4.
+- Installed as a service, the agent runs as `LocalSystem` on Windows and as the `gsagent` user on Linux. On Linux, `sudo gsagent ...` commands switch to the data folder's owner automatically, so files stay readable by the service.
 
 ## Building from source
 
@@ -123,14 +134,15 @@ Needs Go 1.24 or newer.
 ```sh
 go test ./...
 go build ./cmd/gsagent
-scripts/build.sh v0.3.0      # cross-compiles release archives into dist/
+scripts/build.sh v1.0.0      # cross-compiles release archives and .deb packages into dist/
+docker build -t gsagent .    # the Docker image
 ```
 
-`go test -tags e2e -run E2E ./internal/servers/` installs and runs the real Minecraft and OpenTTD servers (needs internet; CI runs it on Linux and Windows).
+`go test -tags e2e -run E2E ./internal/servers/` installs and runs the real Minecraft and OpenTTD servers (needs internet; CI runs it on Linux, Windows and inside the Docker image). CI also installs gsagent as a service with `install.sh`, the `.deb` and `install.ps1` on fresh Linux and Windows machines.
 
 ## Releasing
 
-Releases are automatic. `VERSION` holds the current version. When a change to `VERSION` reaches `main`, the Release workflow tests and builds the agent, then publishes release `v<VERSION>` with the Windows and Linux archives attached. Notes come from `release-notes/v<VERSION>.md`.
+Releases are automatic. `VERSION` holds the current version. When a change to `VERSION` reaches `main`, the Release workflow tests and builds the agent, then publishes release `v<VERSION>` with the Windows and Linux archives and `.deb` packages attached, and pushes the Docker image `ghcr.io/chezokid44/gsagent:<version>` and `:latest`. Notes come from `release-notes/v<VERSION>.md`.
 
 ## Licence
 

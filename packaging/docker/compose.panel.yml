@@ -1,0 +1,14 @@
+# Web panel only, managing agents on other machines.
+# Start:  docker compose -f compose.panel.yml up -d
+# Logs (first run prints the panel setup code): docker compose -f compose.panel.yml logs
+services:
+  panel:
+    image: ghcr.io/chezokid44/gsagent:latest
+    restart: unless-stopped
+    command: ["panel", "--listen", "0.0.0.0:8660"]
+    ports:
+      - "127.0.0.1:8660:8660"   # put an HTTPS reverse proxy in front, or reach it over Tailscale/NetBird
+    volumes:
+      - panel-data:/data
+volumes:
+  panel-data:

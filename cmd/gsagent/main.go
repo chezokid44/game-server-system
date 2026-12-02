@@ -13,10 +13,8 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -50,6 +48,14 @@ Usage:
                                                  to agents without open ports at home
   gsagent relay token create|list|revoke [NAME]  manage agent tokens on the relay
   gsagent relay info [--data DIR]                show the relay's certificate fingerprint
+  gsagent service install [--role agent|panel|relay] [--listen ADDR] [--data DIR]
+                                                 run gsagent in the background at boot
+                                                 (Windows service or systemd unit)
+  gsagent service uninstall|start|stop|restart|status [--role ROLE]
+  gsagent setup [--role agent|panel|relay]       create the first admin login, API token
+                                                 or relay token if there are none yet
+  gsagent update [--check] [--to vX.Y.Z]         download and install the latest release,
+                                                 then restart the installed services
   gsagent version                                print the version
 
 The data directory holds agent.json, panel.json, servers, saves and custom
@@ -58,37 +64,56 @@ templates. Default: %s
 
 func main() {
 	servers.Version = version
+	cleanupOldExecutable()
+	if runAsService() {
+		return // ran as a Windows service
+	}
 	if len(os.Args) < 2 {
 		fmt.Fprintf(os.Stderr, usage, version, config.DefaultDataDir())
 		os.Exit(2)
 	}
-	var err error
-	switch os.Args[1] {
+	if err := run(os.Args[1:]); err != nil {
+		if errors.Is(err, errUsage) {
+			os.Exit(2)
+		}
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+var errUsage = errors.New("usage")
+
+// run executes one gsagent command. args[0] is the command name.
+func run(args []string) error {
+	switch args[0] {
 	case "serve":
-		err = cmdServe(os.Args[2:])
+		return cmdServe(args[1:])
 	case "panel":
-		err = cmdPanel(os.Args[2:])
+		return cmdPanel(args[1:])
 	case "user", "users":
-		err = cmdUser(os.Args[2:])
+		return cmdUser(args[1:])
 	case "token":
-		err = cmdToken(os.Args[2:])
+		return cmdToken(args[1:])
 	case "templates":
-		err = cmdTemplates(os.Args[2:])
+		return cmdTemplates(args[1:])
 	case "relay":
-		err = cmdRelay(os.Args[2:])
+		return cmdRelay(args[1:])
+	case "service":
+		return cmdService(args[1:])
+	case "setup":
+		return cmdSetup(args[1:])
+	case "update":
+		return cmdUpdate(args[1:])
 	case "version", "--version", "-v":
 		fmt.Println(version)
 	case "help", "--help", "-h":
 		fmt.Printf(usage, version, config.DefaultDataDir())
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", os.Args[1])
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", args[0])
 		fmt.Fprintf(os.Stderr, usage, version, config.DefaultDataDir())
-		os.Exit(2)
+		return errUsage
 	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
-	}
+	return nil
 }
 
 // parseFlags allows flags before or after positional arguments.
@@ -125,6 +150,9 @@ func cmdServe(args []string) error {
 	}
 	dataDir, err := filepath.Abs(*data)
 	if err != nil {
+		return err
+	}
+	if err := runAsDataOwner(dataDir); err != nil {
 		return err
 	}
 	store, err := config.Load(dataDir)
@@ -215,11 +243,11 @@ func cmdServe(args []string) error {
 			errCh <- err
 		}
 	}()
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	stopCtx, stopCancel := stopContext()
+	defer stopCancel()
 	select {
-	case s := <-sig:
-		log.Printf("received %s, stopping game servers", s)
+	case <-stopCtx.Done():
+		log.Printf("stop requested, stopping game servers")
 	case err := <-errCh:
 		log.Printf("API server error: %v; stopping game servers", err)
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -276,6 +304,9 @@ func cmdPanel(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := runAsDataOwner(dataDir); err != nil {
+		return err
+	}
 	ps, err := panel.LoadStore(dataDir)
 	if err != nil {
 		return err
@@ -317,10 +348,10 @@ func cmdPanel(args []string) error {
 			errCh <- err
 		}
 	}()
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	stopCtx, stopCancel := stopContext()
+	defer stopCancel()
 	select {
-	case <-sig:
+	case <-stopCtx.Done():
 	case err := <-errCh:
 		return err
 	}
@@ -351,6 +382,9 @@ func cmdUser(args []string) error {
 	}
 	if len(pos) == 0 {
 		return fmt.Errorf("usage: gsagent user add|list|reset-password|remove [NAME]")
+	}
+	if err := runAsDataOwner(*data); err != nil {
+		return err
 	}
 	ps, err := panel.LoadStore(*data)
 	if err != nil {
@@ -412,6 +446,9 @@ func cmdToken(args []string) error {
 	if len(pos) == 0 {
 		return fmt.Errorf("usage: gsagent token create|list|revoke [NAME]")
 	}
+	if err := runAsDataOwner(*data); err != nil {
+		return err
+	}
 	store, err := config.Load(*data)
 	if err != nil {
 		return err
@@ -451,6 +488,9 @@ func cmdTemplates(args []string) error {
 	fs := flag.NewFlagSet("templates", flag.ExitOnError)
 	data := dataFlag(fs)
 	if _, err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if err := runAsDataOwner(*data); err != nil {
 		return err
 	}
 	reg, err := templates.NewRegistry(filepath.Join(*data, "templates"))
