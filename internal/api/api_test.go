@@ -1,0 +1,192 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/chezokid44/game-server-system/internal/config"
+	"github.com/chezokid44/game-server-system/internal/servers"
+	"github.com/chezokid44/game-server-system/internal/templates"
+)
+
+func setup(t *testing.T) (*httptest.Server, string, *config.Store) {
+	t.Helper()
+	data := t.TempDir()
+	store, err := config.Load(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := store.CreateToken("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Join(data, "templates"), 0o755)
+	os.WriteFile(filepath.Join(data, "templates", "t.json"), []byte(`{"id":"t","name":"T",
+	  "settings":[{"key":"motd","default":"x"}],
+	  "ports":[{"name":"game","default":42000}],
+	  "start":{"command":"does-not-matter"},
+	  "saves":{"dir":"world","file_extensions":[".sav"]}}`), 0o644)
+	reg, err := templates.NewRegistry(filepath.Join(data, "templates"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := servers.NewManager(data, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(New(m, store, "test"))
+	t.Cleanup(srv.Close)
+	return srv, token, store
+}
+
+func do(t *testing.T, method, url, token string, body io.Reader, ct string) (*http.Response, []byte) {
+	t.Helper()
+	req, _ := http.NewRequest(method, url, body)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if ct != "" {
+		req.Header.Set("Content-Type", ct)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp, b
+}
+
+func TestAuth(t *testing.T) {
+	srv, token, store := setup(t)
+	if r, _ := do(t, "GET", srv.URL+"/api/v1/health", "", nil, ""); r.StatusCode != 200 {
+		t.Fatalf("health %d", r.StatusCode)
+	}
+	if r, _ := do(t, "GET", srv.URL+"/api/v1/servers", "", nil, ""); r.StatusCode != 401 {
+		t.Fatalf("no token: %d", r.StatusCode)
+	}
+	if r, _ := do(t, "GET", srv.URL+"/api/v1/servers", "wrong", nil, ""); r.StatusCode != 401 {
+		t.Fatalf("bad token: %d", r.StatusCode)
+	}
+	if r, _ := do(t, "GET", srv.URL+"/api/v1/servers", token, nil, ""); r.StatusCode != 200 {
+		t.Fatalf("good token: %d", r.StatusCode)
+	}
+	// Query tokens only work on stream/download endpoints.
+	if r, _ := do(t, "GET", srv.URL+"/api/v1/servers?access_token="+token, "", nil, ""); r.StatusCode != 401 {
+		t.Fatalf("query token on list: %d", r.StatusCode)
+	}
+	// Revoked tokens stop working.
+	if err := store.RevokeToken("test"); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := do(t, "GET", srv.URL+"/api/v1/servers", token, nil, ""); r.StatusCode != 401 {
+		t.Fatalf("revoked token: %d", r.StatusCode)
+	}
+}
+
+func TestTokenCreatedByCLIWorksWithoutRestart(t *testing.T) {
+	srv, _, store := setup(t)
+	// A second store on the same file stands in for "gsagent token create".
+	cli, err := config.Load(filepath.Dir(store.Path()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := cli.CreateToken("cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := do(t, "GET", srv.URL+"/api/v1/servers", tok, nil, ""); r.StatusCode != 200 {
+		t.Fatalf("cli token: %d", r.StatusCode)
+	}
+}
+
+func TestServerCRUDAndSaves(t *testing.T) {
+	srv, token, _ := setup(t)
+	base := srv.URL + "/api/v1"
+	r, b := do(t, "POST", base+"/servers", token, strings.NewReader(`{"name":"Test","template":"t","settings":{"motd":"hi"}}`), "application/json")
+	if r.StatusCode != 201 {
+		t.Fatalf("create %d %s", r.StatusCode, b)
+	}
+	var st servers.Status
+	json.Unmarshal(b, &st)
+	if st.ID == "" || st.State != servers.StateNotInstalled || st.Settings["motd"] != "hi" || st.Ports[0].Port < 42000 {
+		t.Fatalf("status %+v", st)
+	}
+	id := st.ID
+
+	r, b = do(t, "POST", base+"/servers/"+id+"/start", token, nil, "")
+	if r.StatusCode != 409 {
+		t.Fatalf("start uninstalled: %d %s", r.StatusCode, b)
+	}
+	r, b = do(t, "PATCH", base+"/servers/"+id, token, strings.NewReader(`{"settings":{"motd":null},"auto_start":true}`), "application/json")
+	if r.StatusCode != 200 {
+		t.Fatalf("patch %d %s", r.StatusCode, b)
+	}
+	json.Unmarshal(b, &st)
+	if st.Settings["motd"] != "x" || !st.AutoStart {
+		t.Fatalf("patched %+v", st)
+	}
+	if r, _ := do(t, "PATCH", base+"/servers/"+id, token, strings.NewReader(`{"bogus":1}`), "application/json"); r.StatusCode != 400 {
+		t.Fatalf("unknown field: %d", r.StatusCode)
+	}
+
+	// Multipart upload of a .sav file.
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	mw.WriteField("name", "My save")
+	fw, _ := mw.CreateFormFile("file", "game.sav")
+	fw.Write([]byte("SAVE"))
+	mw.Close()
+	r, b = do(t, "POST", base+"/servers/"+id+"/saves", token, &body, mw.FormDataContentType())
+	if r.StatusCode != 201 {
+		t.Fatalf("upload %d %s", r.StatusCode, b)
+	}
+	var save servers.SaveInfo
+	json.Unmarshal(b, &save)
+	if save.Name != "My save" || save.Format != "file" {
+		t.Fatalf("save %+v", save)
+	}
+	// Raw upload with a disallowed extension.
+	if r, _ := do(t, "POST", base+"/servers/"+id+"/saves?filename=x.exe", token, strings.NewReader("MZ"), "application/octet-stream"); r.StatusCode != 400 {
+		t.Fatalf("bad upload: %d", r.StatusCode)
+	}
+	// Download with a query token (as a browser link would).
+	r, b = do(t, "GET", base+"/servers/"+id+"/saves/"+save.ID+"/download?access_token="+token, "", nil, "")
+	if r.StatusCode != 200 || string(b) != "SAVE" || !strings.Contains(r.Header.Get("Content-Disposition"), "game.sav") {
+		t.Fatalf("download %d %q %s", r.StatusCode, b, r.Header.Get("Content-Disposition"))
+	}
+	if r, _ := do(t, "GET", base+"/servers/"+id+"/saves/..%2f..%2fagent.json/download", token, nil, ""); r.StatusCode != 404 {
+		t.Fatalf("traversal: %d", r.StatusCode)
+	}
+	if r, _ := do(t, "DELETE", base+"/servers/"+id+"/saves/"+save.ID, token, nil, ""); r.StatusCode != 204 {
+		t.Fatalf("delete save: %d", r.StatusCode)
+	}
+	if r, _ := do(t, "DELETE", base+"/servers/"+id, token, nil, ""); r.StatusCode != 204 {
+		t.Fatalf("delete: %d", r.StatusCode)
+	}
+	if r, _ := do(t, "GET", base+"/servers/"+id, token, nil, ""); r.StatusCode != 404 {
+		t.Fatalf("get deleted: %d", r.StatusCode)
+	}
+}
+
+func TestCORS(t *testing.T) {
+	srv, _, _ := setup(t)
+	req, _ := http.NewRequest("OPTIONS", srv.URL+"/api/v1/servers", nil)
+	req.Header.Set("Origin", "https://panel.example")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.Header.Get("Access-Control-Allow-Origin") != "" {
+		t.Fatal("origin allowed without config")
+	}
+}
