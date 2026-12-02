@@ -14,23 +14,25 @@ import (
 	"time"
 )
 
+// freePort returns a port that is free for proto on 127.0.0.1. Windows
+// reserves different port ranges per protocol, so TCP and UDP are picked
+// separately.
 func freePort(t *testing.T, proto string) int {
 	t.Helper()
-	for i := 0; i < 50; i++ {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
+	if proto == "udp" {
+		u, err := net.ListenPacket("udp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
-		p := l.Addr().(*net.TCPAddr).Port
-		l.Close()
-		u, err := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", p))
-		if err == nil {
-			u.Close()
-			return p
-		}
+		defer u.Close()
+		return u.LocalAddr().(*net.UDPAddr).Port
 	}
-	t.Fatal("no free port")
-	return 0
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
 }
 
 type harness struct {

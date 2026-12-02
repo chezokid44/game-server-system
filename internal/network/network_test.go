@@ -3,6 +3,7 @@ package network
 import (
 	"context"
 	"fmt"
+	"math/rand"
 	"net"
 	"os"
 	"path/filepath"
@@ -15,15 +16,20 @@ import (
 	"github.com/chezokid44/game-server-system/internal/templates"
 )
 
+// freePort returns a port free for both TCP and UDP on 127.0.0.1. Ephemeral
+// TCP ports can fall in ranges Windows reserves for UDP, so this tries
+// random ports in a range that is normally unreserved.
 func freePort(t *testing.T) int {
-	for i := 0; i < 50; i++ {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
+	t.Helper()
+	for i := 0; i < 200; i++ {
+		p := 20000 + rand.Intn(20000)
+		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
 		if err != nil {
-			t.Fatal(err)
+			continue
 		}
-		p := l.Addr().(*net.TCPAddr).Port
+		u, err := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", p))
 		l.Close()
-		if u, err := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", p)); err == nil {
+		if err == nil {
 			u.Close()
 			return p
 		}
