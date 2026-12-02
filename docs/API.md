@@ -1,6 +1,6 @@
 # Agent API (v1)
 
-The agent serves a JSON API, by default on `http://127.0.0.1:8650`. The web panel (step 2) and any scripts use it.
+The agent serves a JSON API, by default on `http://127.0.0.1:8650`. The web panel ([PANEL.md](PANEL.md)) and any scripts use it.
 
 ## Authentication
 

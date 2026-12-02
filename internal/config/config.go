@@ -39,8 +39,11 @@ type Config struct {
 	// e.g. the web panel's URL. "*" allows any origin.
 	AllowedOrigins []string `json:"allowed_origins,omitempty"`
 	// MaxUploadMB limits save uploads.
-	MaxUploadMB int     `json:"max_upload_mb"`
-	Tokens      []Token `json:"tokens"`
+	MaxUploadMB int `json:"max_upload_mb"`
+	// DisablePanel turns off the web panel that "gsagent serve" otherwise
+	// serves on the same address as the API.
+	DisablePanel bool    `json:"disable_panel,omitempty"`
+	Tokens       []Token `json:"tokens"`
 }
 
 // Store guards a Config and its file.
@@ -49,6 +52,9 @@ type Store struct {
 	path    string
 	cfg     Config
 	modTime time.Time
+	// ephemeral holds hashes of in-memory tokens (e.g. the built-in web
+	// panel's) that are never written to agent.json.
+	ephemeral map[string]string
 }
 
 // DefaultDataDir returns the platform's default data directory.
@@ -186,6 +192,23 @@ func (s *Store) CreateToken(name string) (string, error) {
 	return secret, s.saveLocked()
 }
 
+// EphemeralToken creates a token that lives only in memory until the agent
+// stops. The built-in web panel uses one to call this agent.
+func (s *Store) EphemeralToken(name string) (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	secret := "gsa_" + base64.RawURLEncoding.EncodeToString(b)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ephemeral == nil {
+		s.ephemeral = map[string]string{}
+	}
+	s.ephemeral[hashToken(secret)] = name
+	return secret, nil
+}
+
 // RevokeToken deletes a token by name.
 func (s *Store) RevokeToken(name string) error {
 	s.mu.Lock()
@@ -212,6 +235,11 @@ func (s *Store) Authenticate(secret string) (string, bool) {
 	for _, t := range s.cfg.Tokens {
 		if subtle.ConstantTimeCompare(h, []byte(t.Hash)) == 1 {
 			name, ok = t.Name, true
+		}
+	}
+	for hash, n := range s.ephemeral {
+		if subtle.ConstantTimeCompare(h, []byte(hash)) == 1 {
+			name, ok = n, true
 		}
 	}
 	return name, ok

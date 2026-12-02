@@ -2,7 +2,7 @@
 
 A self-hosted manager for running multiple dedicated game servers from one machine, with a web panel for admins and private networking so nothing has to be exposed to the internet.
 
-> **Status:** step 1 of 4 (core agent) is built. The web panel, private networking and installers come in later releases.
+> **Status:** steps 1 and 2 of 4 (core agent and web panel) are built. Private networking and installers come in later releases.
 
 ## Goals
 
@@ -18,7 +18,7 @@ A self-hosted manager for running multiple dedicated game servers from one machi
 ## Plan
 
 1. **Core server agent** ✅ (v0.1.0): cross-platform service that manages game server processes from game templates (install, start/stop, ports, config), with save upload and restore, and an authenticated API.
-2. **Web panel:** admin UI on top of the agent: server control, logs, save management, authentication.
+2. **Web panel** ✅ (v0.2.0): admin UI on top of the agent: server control, live console, save management, sign-in, several hosts from one panel.
 3. **Private networking:** pluggable Tailscale, NetBird and VPS relay options, selectable by the admin.
 4. **Packaging and docs:** installers and services for Windows and Linux, Docker images, and setup guides.
 
@@ -32,7 +32,8 @@ A self-hosted manager for running multiple dedicated game servers from one machi
 - keeps console logs, lets you send console commands, and streams output live
 - stores **saves** per server: upload a world or save file, back up the current one, download, and restore (the current save is backed up first, so a restore can be undone)
 - gives each server its own ports, avoiding clashes between servers
-- serves a token-protected JSON API for the web panel
+- serves a token-protected JSON API
+- serves the **web panel** for admins (see below)
 
 Built-in games: **Minecraft: Java Edition** (vanilla) and **OpenTTD**. Others can be added with a JSON template, including any Steam dedicated server through SteamCMD. See [docs/TEMPLATES.md](docs/TEMPLATES.md).
 
@@ -44,19 +45,30 @@ Built-in games: **Minecraft: Java Edition** (vanilla) and **OpenTTD**. Others ca
    ./gsagent serve            # Linux
    gsagent.exe serve          # Windows
    ```
-   On first run it prints an API token. Copy it; it is shown only once (`gsagent token create NAME` makes more).
-3. Create, install and start a server through the API:
-   ```sh
-   TOKEN=gsa_...
-   API=http://127.0.0.1:8650/api/v1
-   curl -H "Authorization: Bearer $TOKEN" -X POST $API/servers \
-     -d '{"name":"Survival","template":"minecraft-java","settings":{"accept_eula":"true"},"install":true}'
-   curl -H "Authorization: Bearer $TOKEN" $API/servers          # wait for "state": "stopped"
-   curl -H "Authorization: Bearer $TOKEN" -X POST $API/servers/<id>/start
-   ```
-   Until the web panel arrives in step 2, the API is the way to drive the agent. See [docs/API.md](docs/API.md).
+   On first run it prints an API token and a web panel setup code.
+3. Open the web panel at `http://127.0.0.1:8650/`, enter the setup code and create your admin account. From there you can create a server from a game template, install it, start it and watch its console.
+
+You can also drive the agent through its API with the token:
+```sh
+TOKEN=gsa_...
+API=http://127.0.0.1:8650/api/v1
+curl -H "Authorization: Bearer $TOKEN" -X POST $API/servers \
+  -d '{"name":"Survival","template":"minecraft-java","settings":{"accept_eula":"true"},"install":true}'
+curl -H "Authorization: Bearer $TOKEN" $API/servers          # wait for "state": "stopped"
+curl -H "Authorization: Bearer $TOKEN" -X POST $API/servers/<id>/start
+```
+See [docs/API.md](docs/API.md).
 
 Stopping the agent (Ctrl+C) stops all game servers cleanly first.
+
+### Web panel
+
+The panel is built into `gsagent`:
+
+- **On the game server machine:** `gsagent serve` serves it next to the API, at `http://127.0.0.1:8650/`. Use `--listen 0.0.0.0:8650` to open it from other machines on your network.
+- **On another machine or a cloud VM:** `gsagent panel` runs only the panel (default `127.0.0.1:8660`).
+
+One panel can manage several machines: on the **Hosts** page add each machine's agent address and an API token (`gsagent token create panel` on that machine). Panel users are managed in the panel or with `gsagent user add|list|reset-password|remove`. See [docs/PANEL.md](docs/PANEL.md).
 
 ### Data folder
 
@@ -64,6 +76,7 @@ Everything lives in one folder, by default `C:\ProgramData\GameServerAgent` on W
 
 ```
 agent.json            settings: listen address, TLS, allowed origins, token hashes
+panel.json            web panel users, hosts and settings
 templates/            your own game templates (*.json)
 servers/<id>/
   server.json         the server's settings and ports
@@ -81,8 +94,9 @@ cache/                downloads shared between servers
 | `tls_cert`, `tls_key` | empty | Paths to a certificate and key to serve HTTPS. |
 | `allowed_origins` | empty | Browser origins allowed to call the API (for a web panel on another address). |
 | `max_upload_mb` | `4096` | Largest save upload. |
+| `disable_panel` | `false` | Don't serve the web panel (same as `--no-panel`). |
 
-Keep the API on `127.0.0.1` or a private network (Tailscale or NetBird, step 3) rather than exposing it to the internet.
+Keep the API and panel on `127.0.0.1` or a private network (Tailscale or NetBird, step 3) rather than exposing them to the internet.
 
 ### Requirements and notes
 
@@ -97,7 +111,7 @@ Needs Go 1.24 or newer.
 ```sh
 go test ./...
 go build ./cmd/gsagent
-scripts/build.sh v0.1.0      # cross-compiles release archives into dist/
+scripts/build.sh v0.2.0      # cross-compiles release archives into dist/
 ```
 
 `go test -tags e2e -run E2E ./internal/servers/` installs and runs the real Minecraft and OpenTTD servers (needs internet; CI runs it on Linux and Windows).
