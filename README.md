@@ -102,6 +102,10 @@ scripts/build.sh v0.1.0      # cross-compiles release archives into dist/
 
 `go test -tags e2e -run E2E ./internal/servers/` installs and runs the real Minecraft and OpenTTD servers (needs internet; CI runs it on Linux and Windows).
 
+## Releasing
+
+Releases are automatic. `VERSION` holds the current version. When a change to `VERSION` reaches `main`, the Release workflow tests and builds the agent, then publishes release `v<VERSION>` with the Windows and Linux archives attached. Notes come from `release-notes/v<VERSION>.md`.
+
 ## Licence
 
 To be decided. See [LICENSE](LICENSE).

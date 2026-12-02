@@ -1,35 +1,67 @@
 name: Release
 
-# Builds the agent for every supported platform and attaches the binaries to
-# the GitHub release. Runs when a release is published (or a v* tag is pushed).
+# Publishes a GitHub release automatically. On every push to main the
+# workflow reads VERSION; if release v<VERSION> does not exist yet it runs the
+# tests, builds the Windows and Linux archives and publishes the release with
+# them attached. Notes come from release-notes/v<VERSION>.md when present.
+#
+# To cut a release: bump VERSION (and add release notes) in a pull request
+# and merge it.
 on:
-  release:
-    types: [published]
+  push:
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      tag:
-        description: Release tag to build and upload to
-        required: true
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
-  build:
+  release:
     runs-on: ubuntu-latest
     env:
-      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.TAG }}
+      - name: Decide whether to release
+        id: check
+        run: |
+          TAG="v$(tr -d '[:space:]' < VERSION)"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length')
+            if [ "$assets" -gt 0 ]; then
+              echo "Release $TAG already exists with $assets files; nothing to do."
+              echo "action=skip" >> "$GITHUB_OUTPUT"
+            else
+              echo "Release $TAG exists without files; attaching builds."
+              echo "action=upload" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "Publishing new release $TAG."
+            echo "action=create" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-go@v5
+        if: steps.check.outputs.action != 'skip'
         with:
           go-version-file: go.mod
-      - run: go test ./...
+      - name: Test
+        if: steps.check.outputs.action != 'skip'
+        run: go test ./...
       - name: Build
-        run: ./scripts/build.sh "$TAG"
-      - name: Upload to release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" dist/*.zip dist/*.tar.gz dist/SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+        if: steps.check.outputs.action != 'skip'
+        run: ./scripts/build.sh "${{ steps.check.outputs.tag }}"
+      - name: Publish release
+        if: steps.check.outputs.action == 'create'
+        run: |
+          TAG="${{ steps.check.outputs.tag }}"
+          NOTES="release-notes/$TAG.md"
+          if [ -f "$NOTES" ]; then notes=(--notes-file "$NOTES"); else notes=(--generate-notes); fi
+          gh release create "$TAG" dist/*.zip dist/*.tar.gz dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" "${notes[@]}"
+      - name: Attach builds to existing release
+        if: steps.check.outputs.action == 'upload'
+        run: gh release upload "${{ steps.check.outputs.tag }}" dist/*.zip dist/*.tar.gz dist/SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
