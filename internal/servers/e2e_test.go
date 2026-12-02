@@ -5,6 +5,8 @@
 package servers
 
 import (
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,6 +44,22 @@ func waitStateTimeout(t *testing.T, s *Server, want State, timeout time.Duration
 	}
 	dumpLogs(t, s)
 	t.Fatalf("state = %s (%s), want %s", s.Status().State, s.Status().LastError, want)
+}
+
+func grepNetwork(cfg string) string {
+	var out []string
+	in := false
+	for _, l := range strings.Split(cfg, "\n") {
+		if strings.HasPrefix(l, "[") {
+			in = strings.HasPrefix(l, "[network]")
+		}
+		if in && !strings.Contains(l, "password") {
+			out = append(out, l)
+		} else if in {
+			out = append(out, "(password line present)")
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 func logHas(s *Server, substr string) bool {
@@ -107,6 +125,25 @@ func TestE2EOpenTTD(t *testing.T) {
 	}
 	waitStateTimeout(t, s, StateRunning, time.Minute)
 	time.Sleep(15 * time.Second)
+	// Check the admin port directly on every OS, so a config problem shows
+	// up on Linux too, not only on Windows where the console relies on it.
+	s.mu.Lock()
+	adminPort, secret, gamePort := s.cfg.Ports["admin"], s.cfg.Secret, s.cfg.Ports["game"]
+	s.mu.Unlock()
+	if err := openttdAdminCommand(adminPort, secret, "getdate", func(l string) { t.Logf("admin reply: %s", l) }); err != nil {
+		dumpLogs(t, s)
+		for _, f := range []string{"openttd.cfg", "secrets.cfg", "private.cfg"} {
+			b, _ := os.ReadFile(filepath.Join(s.filesDir(), f))
+			t.Logf("---- %s ----\n%s", f, grepNetwork(string(b)))
+		}
+		if c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", gamePort), 3*time.Second); err == nil {
+			c.Close()
+			t.Logf("game port %d is listening", gamePort)
+		} else {
+			t.Logf("game port %d: %v", gamePort, err)
+		}
+		t.Fatalf("admin console: %v", err)
+	}
 	if err := s.SendCommand("getdate"); err != nil {
 		dumpLogs(t, s)
 		t.Fatalf("console command: %v", err)
