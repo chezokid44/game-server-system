@@ -90,6 +90,7 @@ type PortInfo struct {
 	Port        int    `json:"port"`
 	Protocol    string `json:"protocol"`
 	Description string `json:"description,omitempty"`
+	Private     bool   `json:"private,omitempty"`
 }
 
 // Status is a snapshot of a server for the API.
@@ -191,7 +192,7 @@ func (s *Server) Status() Status {
 			if proto == "" {
 				proto = "tcp"
 			}
-			st.Ports = append(st.Ports, PortInfo{Name: p.Name, Port: s.cfg.Ports[p.Name], Protocol: proto, Description: p.Description})
+			st.Ports = append(st.Ports, PortInfo{Name: p.Name, Port: s.cfg.Ports[p.Name], Protocol: proto, Description: p.Description, Private: p.Private})
 		}
 	}
 	if s.cmd != nil && s.cmd.Process != nil && (s.state == StateStarting || s.state == StateRunning || s.state == StateStopping) {

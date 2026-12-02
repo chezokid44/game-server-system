@@ -54,7 +54,7 @@ func newAgent(t *testing.T) (http.Handler, *config.Store, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return api.New(m, store, "test"), store, token
+	return api.New(m, store, nil, "test"), store, token
 }
 
 type client struct {

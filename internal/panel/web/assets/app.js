@@ -170,6 +170,7 @@ function route() {
     "new": () => newServerPage(new URLSearchParams(location.hash.split("?")[1] || "").get("host")),
     "server": () => serverPage(parts[1], parts[2], (parts[3] || "console").split("?")[0]),
     "hosts": () => hostsPage(),
+    "network": () => networkPage(parts[1]),
     "users": () => usersPage(),
     "account": () => accountPage(),
   };
@@ -187,6 +188,7 @@ function shell(active, ...content) {
       h("nav", { class: "nav" },
         link("#/", "Servers", "servers"),
         link("#/hosts", "Hosts", "hosts"),
+        link("#/network", "Network", "network"),
         link("#/users", "Users", "users")),
       h("div", { class: "usermenu" },
         h("a", { href: "#/account", class: "btn small", title: "Account" }, state.user),
@@ -875,7 +877,18 @@ function settingsTab(el, ctx) {
 
 function detailsTab(el, ctx) {
   const box = h("div");
-  el.append(box);
+  const connect = h("div");
+  el.append(connect, box);
+  agentApi(ctx.host, "GET", "/network").then((n) => {
+    const mine = (n.addresses || []).filter((a) => a.server_id === ctx.id);
+    const how = { tailscale: "over Tailscale", netbird: "over NetBird", relay: "through the VPS relay" }[n.mode];
+    if (!how || !mine.length) return;
+    connect.append(h("div", { class: "card", style: "margin-bottom:16px" }, h("div", { class: "card-body" },
+      h("h2", null, "How players connect"),
+      h("p", { class: "muted" }, `Players join ${how} at:`),
+      mine.map((a) => h("div", { class: "addr-row" }, addressCell(a), h("span", { class: "muted small" }, `${a.port_name} · ${a.protocol}`))),
+      h("p", { class: "muted small", style: "margin-bottom:0" }, h("a", { href: `#/network/${enc(ctx.host)}` }, "Network settings")))));
+  }).catch(() => { /* older agent or no access */ });
   function render(s) {
     const row = (k, v) => (v === undefined || v === null || v === "") ? null : [h("dt", null, k), h("dd", null, v)];
     clear(box).append(h("div", { class: "grid2" },
@@ -1005,6 +1018,242 @@ function hostsPage() {
 
   load();
   every(15000, load);
+}
+
+// ---------- network ----------
+
+const NET_MODES = [
+  ["", "Local network only", "Players on your home network connect directly. To reach it from outside you would have to open ports on your router yourself."],
+  ["tailscale", "Tailscale", "This machine joins your tailnet. Players and admins install Tailscale and join the same tailnet (share the machine with them). No open ports."],
+  ["netbird", "NetBird", "This machine joins your NetBird network (cloud or self-hosted). Players and admins join it too. No open ports."],
+  ["relay", "VPS relay", "A small relay on a cheap VPS forwards game ports to this machine through an outgoing tunnel. Players connect to the VPS and install nothing. Your home IP stays hidden."],
+];
+
+function copyButton(text) {
+  return h("button", { class: "small", type: "button", title: "Copy", onclick: async (e) => {
+    try { await navigator.clipboard.writeText(text); toast("Copied " + text); } catch { toast("Copy failed", true); }
+    e.preventDefault();
+  } }, "Copy");
+}
+
+function addressCell(a) {
+  return h("span", { class: "addr" }, h("code", null, a.address), " ", copyButton(a.address),
+    a.ok ? null : h("span", { class: "small", style: "color:var(--danger);margin-left:6px" }, a.error || "not available"));
+}
+
+function netBadge(ok, label) {
+  return h("span", { class: "badge " + (ok ? "online" : "offline") }, label);
+}
+
+function networkPage(hostParam) {
+  const head = h("div", { class: "page-head" }, h("h1", null, "Network"), h("div", { class: "spacer" }));
+  const main = shell("network", head,
+    h("p", { class: "muted", style: "margin-top:-10px" }, "Choose how players and admins reach a host from outside your home network, without opening ports or needing a static IP."));
+  const body = h("div", null, h("div", { class: "card" }, h("div", { class: "empty" }, "Loading…")));
+  main.append(body);
+  let alive = true;
+  onCleanup(() => { alive = false; });
+
+  (async () => {
+    let hosts;
+    try { hosts = await loadHosts(); } catch (e) { clear(body).append(h("div", { class: "error-box" }, e.message)); return; }
+    if (!alive) return;
+    if (!hosts.length) { clear(body).append(h("div", { class: "card" }, h("div", { class: "empty" }, "No hosts yet."))); return; }
+    const host = hosts.find((x) => x.id === hostParam) || hosts[0];
+    if (hosts.length > 1) {
+      head.append(h("label", { class: "row" }, h("span", { class: "muted" }, "Host"),
+        h("select", { onchange: (e) => { location.hash = `#/network/${enc(e.target.value)}`; } },
+          hosts.map((x) => h("option", { value: x.id, selected: x.id === host.id ? true : undefined }, x.name)))));
+    }
+    if (!host.online) { clear(body).append(h("div", { class: "error-box" }, `${host.name} is offline: ${host.error || "not reachable"}`)); return; }
+    hostNetwork(body, host);
+  })();
+
+  function hostNetwork(el, host) {
+    let st = null;
+    let selected = null;
+    const modeCards = h("div", { class: "modes" });
+    const detail = h("div");
+    const statusBox = h("div", { class: "net-section" });
+    const addrBox = h("div", { class: "net-section" });
+    const saveErr = h("div", { class: "error-box hidden" });
+    const saveBtn = h("button", { class: "primary", type: "submit" }, "Save");
+    const form = h("form", { class: "card", onsubmit: save }, h("div", { class: "card-body" },
+      h("h2", null, "How should players and admins connect?"),
+      modeCards, detail, saveErr, h("div", { class: "row" }, saveBtn)));
+    clear(el).append(form, statusBox, addrBox);
+
+    // relay fields, kept across re-renders
+    const rAddr = h("input", { placeholder: "relay.example.com:7835", autocomplete: "off" });
+    const rToken = h("input", { type: "password", placeholder: "gsr_…", autocomplete: "off" });
+    const rFp = h("input", { placeholder: "64 hex characters, spaces allowed", autocomplete: "off", class: "mono" });
+    const rPanel = h("input", { type: "number", min: "0", max: "65535", placeholder: "e.g. 8443 (empty: don't publish)" });
+
+    function renderModes() {
+      append(clear(modeCards), NET_MODES.map(([k, label, text]) => h("label", { class: "mode" + (selected === k ? " selected" : "") },
+        h("input", { type: "radio", name: "netmode", value: k, checked: selected === k, onchange: () => { selected = k; renderModes(); renderDetail(); } }),
+        h("div", null, h("strong", null, label, st && st.mode === k ? h("span", { class: "badge plain", style: "margin-left:8px" }, "Current") : null),
+          h("div", { class: "muted small" }, text)))));
+    }
+
+    function renderDetail() {
+      clear(detail);
+      if (selected === "relay") {
+        detail.append(h("div", { class: "note", style: "margin:4px 0 14px" },
+          "On the VPS run ", h("code", null, "gsagent relay"), ". It prints the address, a token and the fingerprint to enter here. See docs/NETWORKING.md for a step-by-step guide."),
+          h("div", { class: "form-grid" },
+            h("div", { class: "field" }, h("label", null, "Relay address"), rAddr, h("div", { class: "help" }, "The VPS's public IP or name, port 7835 unless changed. A Tailscale or NetBird IP of the VPS also works.")),
+            h("div", { class: "field" }, h("label", null, "Relay token"), rToken, h("div", { class: "help" }, st && st.relay.token_set ? "A token is saved. Leave empty to keep it." : "From gsagent relay token create NAME.")),
+            h("div", { class: "field" }, h("label", null, "Certificate fingerprint"), rFp, h("div", { class: "help" }, "Pins the relay's certificate so nobody can impersonate it.")),
+            h("div", { class: "field" }, h("label", null, "Publish the web panel on port"), rPanel, h("div", { class: "help" }, "Optional. Opens this panel at https://<relay>:<port>/ with the relay's certificate."))));
+      } else if (selected === "tailscale" || selected === "netbird") {
+        detail.append(h("div", { class: "note", style: "margin:4px 0 14px" },
+          selected === "tailscale"
+            ? "Saving only records your choice and shows Tailscale addresses. Tailscale itself must be installed on this host; you can connect it below."
+            : "Saving only records your choice and shows NetBird addresses. NetBird itself must be installed on this host; you can connect it below."));
+      }
+    }
+
+    async function save(e) {
+      e.preventDefault();
+      saveErr.classList.add("hidden");
+      saveBtn.disabled = true;
+      const body = { mode: selected };
+      if (selected === "relay" || (st && st.relay.address)) {
+        body.relay = { address: rAddr.value, token: rToken.value, fingerprint: rFp.value, panel_port: parseInt(rPanel.value || "0", 10) || 0 };
+      }
+      try {
+        st = await agentApi(host.id, "PUT", "/network", body);
+        rToken.value = "";
+        toast("Network settings saved");
+        renderModes(); renderDetail(); renderStatus();
+        setTimeout(refresh, 1500);
+      } catch (ex) { saveErr.textContent = ex.message; saveErr.classList.remove("hidden"); }
+      saveBtn.disabled = false;
+    }
+
+    function providerCard(p, title) {
+      const s = st[p];
+      const key = h("input", { type: "password", autocomplete: "off", placeholder: p === "tailscale" ? "tskey-auth-…" : "Setup key" });
+      const hn = h("input", { placeholder: "Optional", autocomplete: "off" });
+      const ctl = h("input", { placeholder: p === "tailscale" ? "Optional, for Headscale" : "Optional, for self-hosted NetBird", autocomplete: "off" });
+      const err = h("div", { class: "error-box hidden" });
+      const out = h("pre", { class: "console small-console hidden" });
+      const up = h("button", { class: "primary", type: "submit" }, s.connected ? "Reconnect" : "Connect");
+      const row = (k, v) => (v === undefined || v === null || v === "" || (Array.isArray(v) && !v.length)) ? null : [h("dt", null, k), h("dd", null, v)];
+      const install = p === "tailscale" ? "https://tailscale.com/download" : "https://docs.netbird.io/how-to/getting-started#installation";
+      return h("div", { class: "card" }, h("div", { class: "card-body" },
+        h("div", { class: "row", style: "margin-bottom:10px" }, h("h2", { style: "margin:0" }, title),
+          s.installed ? netBadge(s.connected, s.connected ? "Connected" : (s.state || "Not connected")) : h("span", { class: "badge" }, "Not installed")),
+        !s.installed ? h("p", null, `${title} is not installed on ${host.name}. `, h("a", { href: install, target: "_blank", rel: "noopener" }, `Install ${title}`), ", then come back to this page.") : [
+          h("dl", { class: "kv" },
+            row("Addresses", (s.ips || []).join(", ")),
+            row("Name", s.dns_name),
+            row("Network", s.network),
+            row("Peers", s.peers),
+            row("Version", s.version),
+            row("Error", s.error)),
+          s.login_url && !s.connected ? h("div", { class: "warn-box", style: "margin-top:12px" }, "Finish signing in: ",
+            h("a", { href: s.login_url, target: "_blank", rel: "noopener" }, s.login_url)) : null,
+          h("form", {
+            style: "margin-top:16px",
+            onsubmit: async (e) => {
+              e.preventDefault();
+              err.classList.add("hidden");
+              up.disabled = true;
+              up.textContent = "Connecting…";
+              try {
+                const r = await agentApi(host.id, "POST", `/network/${p}/up`, { auth_key: key.value, hostname: hn.value, control_url: ctl.value });
+                key.value = "";
+                if (r.login_url) toast("Open the sign-in link to finish connecting");
+                else toast(r.done ? `${title} connected` : `${title} is still connecting`);
+                if (r.output) { out.textContent = r.output; out.classList.remove("hidden"); }
+              } catch (ex) { err.textContent = ex.message; err.classList.remove("hidden"); }
+              up.disabled = false;
+              up.textContent = s.connected ? "Reconnect" : "Connect";
+              refresh();
+            },
+          },
+          h("div", { class: "form-grid" },
+            h("div", { class: "field" }, h("label", null, p === "tailscale" ? "Auth key" : "Setup key"), key,
+              h("div", { class: "help" }, "Optional. Without a key you get a sign-in link to open in your browser.")),
+            h("div", { class: "field" }, h("label", null, "Machine name"), hn),
+            h("div", { class: "field" }, h("label", null, p === "tailscale" ? "Login server" : "Management URL"), ctl)),
+          err, out,
+          h("div", { class: "row" }, up,
+            s.connected ? h("button", { type: "button", class: "danger", onclick: async () => {
+              if (!(await confirmBox(`Disconnect ${title}?`, `${host.name} leaves the ${title} network. Players and admins who connect over ${title} lose access, and if you are using the panel over ${title} you will be cut off.`, "Disconnect", true))) return;
+              try { await agentApi(host.id, "POST", `/network/${p}/down`); toast(`${title} disconnected`); } catch (ex) { toast(ex.message, true); }
+              refresh();
+            } }, "Disconnect") : null))]));
+    }
+
+    function relayCard() {
+      const r = st.relay;
+      const label = { connected: "Connected", connecting: "Connecting", error: "Not connected", stopped: "Off" }[r.state] || r.state;
+      const fw = r.forwards || [];
+      return h("div", { class: "card" }, h("div", { class: "card-body" },
+        h("div", { class: "row", style: "margin-bottom:10px" }, h("h2", { style: "margin:0" }, "VPS relay"), netBadge(r.state === "connected", label)),
+        r.error ? h("div", { class: "error-box" }, r.error) : null,
+        h("dl", { class: "kv" },
+          r.address ? [h("dt", null, "Relay"), h("dd", { class: "mono" }, r.address)] : null,
+          r.public_host ? [h("dt", null, "Players connect to"), h("dd", { class: "mono" }, r.public_host)] : null,
+          r.connected_since ? [h("dt", null, "Connected since"), h("dd", null, fmtTime(r.connected_since))] : null),
+        fw.length ? h("div", { class: "table-wrap", style: "margin-top:12px" }, h("table", null,
+          h("thead", null, h("tr", null, h("th", null, "Forward"), h("th", null, "Port"), h("th", null, "Status"))),
+          h("tbody", null, fw.map((f) => h("tr", null,
+            h("td", null, f.server_name ? `${f.server_name} · ${f.port_name}` : f.port_name),
+            h("td", { class: "mono" }, `${f.port}/${f.proto}`),
+            h("td", null, f.ok ? netBadge(true, "Open") : f.pending ? h("span", { class: "badge" }, "Waiting") : [netBadge(false, "Failed"), h("div", { class: "small", style: "color:var(--danger)" }, f.error)])))))) : null));
+    }
+
+    function renderStatus() {
+      clear(statusBox);
+      if (st.mode === "relay" || st.relay.address) statusBox.append(relayCard());
+      if (st.mode === "tailscale" || (st.mode !== "netbird" && st.tailscale.installed)) statusBox.append(providerCard("tailscale", "Tailscale"));
+      if (st.mode === "netbird" || (st.mode !== "tailscale" && st.netbird.installed)) statusBox.append(providerCard("netbird", "NetBird"));
+      clear(addrBox);
+      const how = { tailscale: "Players join your tailnet, then connect to:", netbird: "Players join your NetBird network, then connect to:", relay: "Players connect to the relay. They need nothing else installed." }[st.mode];
+      if (!how) return;
+      addrBox.append(h("div", { class: "card" }, h("div", { class: "card-body" },
+        h("h2", null, "Addresses"),
+        st.panel_url ? h("p", null, "Web panel: ", h("a", { href: st.panel_url, target: "_blank", rel: "noopener" }, st.panel_url)) : null,
+        h("p", { class: "muted" }, how),
+        st.addresses.length ? h("div", { class: "table-wrap" }, h("table", null,
+          h("thead", null, h("tr", null, h("th", null, "Server"), h("th", null, "Address"), h("th", { class: "hide-sm" }, "Protocol"))),
+          h("tbody", null, st.addresses.map((a) => h("tr", null,
+            h("td", null, h("a", { href: `#/server/${enc(host.id)}/${enc(a.server_id)}` }, a.server_name), h("div", { class: "muted small" }, a.port_name)),
+            h("td", null, addressCell(a)),
+            h("td", { class: "hide-sm" }, a.protocol))))))
+          : h("p", { class: "muted" }, st.host ? "No servers yet." : "Addresses appear once the connection is up."))));
+    }
+
+    async function refresh() {
+      if (!alive) return;
+      try {
+        const fresh = await agentApi(host.id, "GET", "/network");
+        if (!alive) return;
+        const first = st === null;
+        st = fresh;
+        if (first) {
+          selected = st.mode;
+          rAddr.value = st.relay.address || "";
+          rFp.value = st.relay.fingerprint ? st.relay.fingerprint.replace(/(.{4})(?!$)/g, "$1 ") : "";
+          rPanel.value = st.relay.panel_port || "";
+          renderModes(); renderDetail();
+        }
+        // Don't redraw while the admin is typing in a status card form.
+        if (!statusBox.contains(document.activeElement)) renderStatus();
+      } catch (e) {
+        if (e.status === 404 || e.status === 501) {
+          clear(el).append(h("div", { class: "error-box" }, `${host.name} runs an older gsagent without networking. Update it to v0.3.0 or newer.`));
+          alive = false;
+        } else if (e.status !== 401) toast(e.message, true);
+      }
+    }
+    refresh();
+    every(5000, refresh);
+  }
 }
 
 // ---------- users and account ----------

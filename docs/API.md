@@ -100,6 +100,17 @@ Each server has its own save library. A save is either a **zip** (restoring repl
 
 Zip uploads can contain the save folder itself or its contents. For Minecraft the agent finds the world by looking for `level.dat`, so a zip of a single-player world folder works as is.
 
+### Network
+
+Private networking settings for this machine (see [NETWORKING.md](NETWORKING.md)).
+
+| Method and path | Description |
+|---|---|
+| `GET /api/v1/network` | Current `mode` (`""`, `tailscale`, `netbird` or `relay`), relay settings and connection state with each forwarded port, Tailscale and NetBird status (`installed`, `connected`, `ips`, `dns_name`, `login_url`, ...), the `host` players use, `panel_url`, and `addresses`: one entry per player-facing server port with its `address`. The relay token is never returned (`token_set` says whether one is saved). |
+| `PUT /api/v1/network` | `{"mode": "relay", "relay": {"address": "relay.example.com:7835", "token": "gsr_...", "fingerprint": "...", "panel_port": 8443}}`. An empty `token` keeps the saved one. `panel_port` 0 does not publish the panel. Applies straight away and returns the new status. |
+| `POST /api/v1/network/{tailscale\|netbird}/up` | Connect the installed client: `{"auth_key": "...", "hostname": "...", "control_url": "..."}`, all optional. Without a key the result has a `login_url` to open. Returns `done`, `login_url` and `output`; 502 with `error` if the client failed. |
+| `POST /api/v1/network/{tailscale\|netbird}/down` | Disconnect the client. |
+
 ## Example with curl
 
 ```sh
