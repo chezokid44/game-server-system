@@ -84,8 +84,10 @@ func NewManager(dataDir string, reg *templates.Registry) (*Manager, error) {
 	return m, nil
 }
 
+// newSecret returns 32 hex characters: OpenTTD truncates passwords longer
+// than 32 characters, which breaks admin logins.
 func newSecret() string {
-	b := make([]byte, 18)
+	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
 }
