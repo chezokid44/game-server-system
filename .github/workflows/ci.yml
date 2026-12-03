@@ -87,7 +87,7 @@ jobs:
           sudo pkg/install.sh --uninstall
           ! systemctl cat gsagent 2>/dev/null
           test ! -e /usr/local/bin/gsagent
-          test -f /var/lib/gsagent/panel.json
+          sudo test -f /var/lib/gsagent/panel.json
       - name: .deb package
         run: |
           sudo dpkg -i dist/gsagent_*_amd64.deb
