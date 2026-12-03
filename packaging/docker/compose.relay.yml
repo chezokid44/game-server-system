@@ -1,0 +1,14 @@
+# VPS relay: forwards players to your home machine.
+# Start:  docker compose -f compose.relay.yml up -d
+# Logs (first run prints the token and fingerprint): docker compose -f compose.relay.yml logs
+services:
+  relay:
+    image: ghcr.io/chezokid44/gsagent:latest
+    restart: unless-stopped
+    # Host networking: the relay opens game ports on demand.
+    network_mode: host
+    command: ["relay"]
+    volumes:
+      - relay-data:/data
+volumes:
+  relay-data:

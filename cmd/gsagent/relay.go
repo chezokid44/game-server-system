@@ -1,15 +1,12 @@
 package main
 
 import (
-	"context"
 	"flag"
 	"fmt"
 	"log"
 	"net"
 	"os"
-	"os/signal"
 	"path/filepath"
-	"syscall"
 	"text/tabwriter"
 
 	"github.com/chezokid44/game-server-system/internal/relay"
@@ -26,6 +23,9 @@ func cmdRelay(args []string) error {
 	}
 	dataDir, err := filepath.Abs(*data)
 	if err != nil {
+		return err
+	}
+	if err := runAsDataOwner(dataDir); err != nil {
 		return err
 	}
 	if len(pos) == 0 || pos[0] == "serve" {
@@ -134,7 +134,7 @@ func relayServe(dataDir, listen string) error {
 	}
 	log.Printf("relay: settings %s", relay.ConfigPath(dataDir))
 	log.Printf("relay: agents connect on %s (TCP); game ports allowed: %s", cfg.Listen, cfg.AllowPorts)
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, cancel := stopContext()
 	defer cancel()
 	return srv.ListenAndServe(ctx)
 }
