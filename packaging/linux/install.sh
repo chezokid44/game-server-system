@@ -88,7 +88,7 @@ case "$ROLE" in agent|panel|relay) ;; *) die "--role must be agent, panel or rel
 # Find the program: next to this script, or download it.
 HERE=$(cd "$(dirname "$0")" && pwd)
 TMP=""
-cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; }
+cleanup() { if [ -n "$TMP" ]; then rm -rf "$TMP"; fi; }
 trap cleanup EXIT
 SRC=""
 if [ -z "$VERSION" ] && [ -f "$HERE/gsagent" ]; then
