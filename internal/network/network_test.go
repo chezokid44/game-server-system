@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -56,7 +57,18 @@ func TestRelayModeForwardsServerPorts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rs.Logf = t.Logf
+	// The relay may still log (e.g. "agent disconnected") after the test
+	// ends, which t.Logf turns into a panic; drop those late lines.
+	var logMu sync.Mutex
+	testDone := false
+	t.Cleanup(func() { logMu.Lock(); testDone = true; logMu.Unlock() })
+	rs.Logf = func(format string, args ...any) {
+		logMu.Lock()
+		defer logMu.Unlock()
+		if !testDone {
+			t.Logf(format, args...)
+		}
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
