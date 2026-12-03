@@ -21,7 +21,7 @@ FROM debian:bookworm-slim
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates tzdata procps \
-      libstdc++6 libgcc-s1 libgomp1 zlib1g liblzma5 libcurl4 libfontconfig1 libfreetype6 libpng16-16 libicu72; \
+      libstdc++6 libgcc-s1 libgomp1 libglib2.0-0 zlib1g liblzma5 libcurl4 libfontconfig1 libfreetype6 libpng16-16 libicu72; \
     if [ "$(dpkg --print-architecture)" = amd64 ]; then \
       dpkg --add-architecture i386; apt-get update; \
       apt-get install -y --no-install-recommends lib32gcc-s1 lib32stdc++6; \

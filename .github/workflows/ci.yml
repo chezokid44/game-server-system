@@ -160,6 +160,10 @@ jobs:
           docker logs agent 2>&1 | grep -q "setup code"
           docker exec agent gsagent user add bob
           docker run --rm gsagent:ci version
+      - name: Libraries OpenTTD needs that the image lacks
+        run: |
+          mkdir ottd && curl -fsSL https://cdn.openttd.org/openttd-releases/14.1/openttd-14.1-linux-generic-amd64.tar.xz | tar -xJ -C ottd --strip-components=1
+          docker run --rm -v "$PWD/ottd:/ottd:ro" --entrypoint ldd gsagent:ci /ottd/openttd | grep "not found" || echo "none missing"
       - name: Game servers run inside the image
         run: |
           CGO_ENABLED=0 go test -c -tags e2e -o e2e.test ./internal/servers/
