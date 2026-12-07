@@ -424,7 +424,78 @@ function serversPage() {
 
 // ---------- settings form (create and edit) ----------
 
-function settingInput(s, value) {
+// secretInput is a masked password field. The value shows only after the
+// admin clicks View (or holds it, on a touch screen) and hides again as soon
+// as the pointer leaves the field or focus moves away. On a saved server the
+// value is not in the page at all until View fetches it from the agent.
+// opts: { isSet, reveal: async () => value }.
+function secretInput(s, value, opts) {
+  const id = "set-" + s.key;
+  const fetchable = !!(opts && opts.reveal);
+  const isSet = fetchable ? !!opts.isSet : !!value;
+  let loaded = !fetchable, dirty = false, shown = false;
+  const input = h("input", { id, type: "password", value: fetchable ? "" : (value ?? ""), autocomplete: "new-password",
+    spellcheck: "false", autocapitalize: "off", placeholder: isSet ? "•••••••• (set)" : "No password" });
+  const view = h("button", { type: "button", class: "secret-view", "aria-controls": id, "aria-pressed": "false",
+    title: "Shows the password until the pointer leaves the field" }, "View");
+  const clearBtn = fetchable && isSet ? h("button", { type: "button", class: "link secret-clear" }, "Remove password") : null;
+  const wrap = h("div", { class: "secret-input" }, input, view);
+  function hide() {
+    shown = false;
+    input.type = "password";
+    view.setAttribute("aria-pressed", "false");
+  }
+  let loading = null;
+  async function show() {
+    shown = true;
+    if (!loaded && !dirty) {
+      // Not disabling the button: that would move focus and hide again.
+      loading = loading || opts.reveal();
+      try {
+        const v = await loading;
+        if (!dirty) input.value = v;
+        loaded = true;
+      } catch (ex) {
+        toast(ex.message, true);
+        shown = false;
+      } finally {
+        loading = null;
+      }
+    }
+    if (!shown) return; // the pointer left while the value was loading
+    input.type = "text";
+    view.setAttribute("aria-pressed", "true");
+  }
+  input.addEventListener("input", () => { dirty = true; });
+  // Mouse and keyboard: click View to show. Touch: show while held.
+  let touch = false; // some browsers' click events carry no pointerType
+  view.addEventListener("pointerdown", (e) => { touch = e.pointerType === "touch"; if (touch) show(); });
+  view.addEventListener("click", () => { if (!touch) show(); touch = false; });
+  for (const ev of ["pointerup", "pointercancel"]) view.addEventListener(ev, (e) => { if (e.pointerType === "touch") hide(); });
+  wrap.addEventListener("mouseleave", hide);
+  wrap.addEventListener("focusout", (e) => { if (!wrap.contains(e.relatedTarget)) hide(); });
+  document.addEventListener("visibilitychange", hide);
+  onCleanup(() => document.removeEventListener("visibilitychange", hide));
+  if (clearBtn) clearBtn.addEventListener("click", () => {
+    hide();
+    input.value = "";
+    dirty = true;
+    loaded = true;
+    input.placeholder = "No password (save to apply)";
+    clearBtn.remove();
+  });
+  return {
+    el: h("div", { class: "field" }, h("label", { for: id }, s.label || s.key), wrap, clearBtn,
+      s.description ? h("div", { class: "help" }, s.description) : null),
+    get: () => input.value,
+    secret: true,
+    // changed reports whether the admin typed or removed a password.
+    changed: () => dirty,
+  };
+}
+
+function settingInput(s, value, opts) {
+  if (s.type === "password") return secretInput(s, value, opts);
   const id = "set-" + s.key;
   const val = value ?? s.default ?? "";
   if (s.type === "bool") {
@@ -443,11 +514,15 @@ function settingInput(s, value) {
     s.description ? h("div", { class: "help" }, s.description) : null), get: () => input.value };
 }
 
-function buildSettingsForm(tpl, current) {
+// buildSettingsForm builds the settings fields. For a saved server pass
+// secrets: { set: [keys with a value], reveal: async (key) => value }, so
+// password fields load their value only when the admin clicks View.
+function buildSettingsForm(tpl, current, secrets) {
   const fields = {};
   const bools = [], others = [];
   for (const s of tpl.settings || []) {
-    const f = settingInput(s, current ? current[s.key] : undefined);
+    const opts = secrets ? { isSet: (secrets.set || []).includes(s.key), reveal: () => secrets.reveal(s.key) } : undefined;
+    const f = settingInput(s, current ? current[s.key] : undefined, opts);
     fields[s.key] = f;
     (s.type === "bool" ? bools : others).push(f.el);
   }
@@ -978,7 +1053,10 @@ function settingsTab(el, ctx) {
   const name = h("input", { value: s.name, required: true, maxlength: "64" });
   const currentPorts = {};
   (s.ports || []).forEach((p) => { currentPorts[p.name] = p.port; });
-  const settings = t ? buildSettingsForm(t, s.settings) : null;
+  const settings = t ? buildSettingsForm(t, s.settings, {
+    set: s.secrets_set || [],
+    reveal: async (key) => (await agentApi(ctx.host, "GET", `/servers/${enc(ctx.id)}/secrets/${enc(key)}`)).value,
+  }) : null;
   const ports = t ? buildPortsForm(t, currentPorts) : null;
   const autoStart = h("input", { type: "checkbox", id: "auto-start", checked: s.auto_start });
   const restart = h("input", { type: "checkbox", id: "restart", checked: s.restart_on_crash });
@@ -1012,7 +1090,12 @@ function settingsTab(el, ctx) {
     if (settings) {
       const changed = {};
       for (const def of t.settings || []) {
-        const v = settings.fields[def.key].get();
+        const f = settings.fields[def.key];
+        if (f.secret) {
+          if (f.changed()) changed[def.key] = f.get();
+          continue;
+        }
+        const v = f.get();
         if (v !== (s.settings[def.key] ?? def.default ?? "")) changed[def.key] = v;
       }
       if (Object.keys(changed).length) body.settings = changed;

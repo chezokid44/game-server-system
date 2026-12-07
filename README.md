@@ -125,7 +125,7 @@ Keep the API and panel on `127.0.0.1` or a private network (Tailscale or NetBird
 ### Requirements and notes
 
 - **Minecraft:** set `accept_eula` to `true` to accept the [Minecraft EULA](https://aka.ms/MinecraftEULA). Java is downloaded automatically (Eclipse Temurin); set `java_path` to use your own. Default memory is 2 GB (`memory_mb`).
-- **OpenTTD:** Linux x64 and Windows. The free OpenGFX graphics are installed automatically. Upload a `.sav` and restore it to load that game; players need the same OpenTTD version as the server (`version` setting).
+- **OpenTTD:** Linux x64 and Windows. The free OpenGFX graphics are installed automatically. Upload a `.sav` and restore it to load that game; players need the same OpenTTD version as the server (`version` setting). Set **Join password** to make players type a password to join; an invite code alone lets anyone who has it in.
 - Installed as a service, the agent runs as `LocalSystem` on Windows and as the `gsagent` user on Linux. On Linux, `sudo gsagent ...` commands switch to the data folder's owner automatically, so files stay readable by the service.
 
 ## Building from source

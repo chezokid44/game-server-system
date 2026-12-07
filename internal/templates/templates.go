@@ -57,7 +57,7 @@ type Setting struct {
 	Key         string   `json:"key"`
 	Label       string   `json:"label,omitempty"`
 	Description string   `json:"description,omitempty"`
-	Type        string   `json:"type,omitempty"` // string (default), int, bool, select
+	Type        string   `json:"type,omitempty"` // string (default), int, bool, select, password
 	Default     string   `json:"default,omitempty"`
 	Options     []string `json:"options,omitempty"` // for select
 }
@@ -124,7 +124,10 @@ type FileSpec struct {
 	Content   string            `json:"content,omitempty"`
 	Values    map[string]string `json:"values,omitempty"`
 	Overwrite bool              `json:"overwrite,omitempty"` // text only: replace if it exists
-	When      string            `json:"when,omitempty"`
+	// Private files (e.g. ones holding passwords) are readable only by the
+	// agent's user on Linux and macOS (mode 0600).
+	Private bool   `json:"private,omitempty"`
+	When    string `json:"when,omitempty"`
 }
 
 // StartSpec is the command that runs the server.
@@ -309,6 +312,14 @@ func (t *Template) SupportsPlatform() bool {
 	return false
 }
 
+// SettingTypePassword marks a secret setting, such as a join password. The
+// agent keeps its value out of server status, logs and console output; the
+// API hands it out only through the server's secrets endpoint.
+const SettingTypePassword = "password"
+
+// IsSecret reports whether the setting holds a secret value.
+func (s Setting) IsSecret() bool { return s.Type == SettingTypePassword }
+
 // Setting returns the setting definition for key.
 func (t *Template) Setting(key string) (Setting, bool) {
 	for _, s := range t.Settings {
@@ -351,6 +362,10 @@ func checkType(s Setting, v string) error {
 	case "bool":
 		if v != "true" && v != "false" {
 			return fmt.Errorf("setting %s must be true or false", s.Key)
+		}
+	case SettingTypePassword:
+		if strings.ContainsAny(v, "\r\n") {
+			return fmt.Errorf("setting %s cannot contain line breaks", s.Key)
 		}
 	case "select":
 		for _, o := range s.Options {

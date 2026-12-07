@@ -10,7 +10,7 @@ import (
 func TestMergeProperties(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "server.properties")
 	os.WriteFile(p, []byte("#comment\nserver-port=1\nview-distance=10\n"), 0o644)
-	if err := mergeProperties(p, map[string]string{"server-port": "25566", "motd": "Hi"}); err != nil {
+	if err := mergeProperties(p, map[string]string{"server-port": "25566", "motd": "Hi"}, false); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(p)
@@ -28,7 +28,7 @@ func TestMergeINI(t *testing.T) {
 		"network.server_name":  "Test",
 		"gui.autosave_on_exit": "true",
 		"newsec.key":           "v",
-	})
+	}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestMergeINI(t *testing.T) {
 	}
 	// Empty file.
 	p2 := filepath.Join(t.TempDir(), "new.cfg")
-	if err := mergeINI(p2, map[string]string{"network.a": "1"}); err != nil {
+	if err := mergeINI(p2, map[string]string{"network.a": "1"}, false); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = os.ReadFile(p2)

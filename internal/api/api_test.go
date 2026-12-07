@@ -32,7 +32,7 @@ func setup(t *testing.T) (*httptest.Server, string, *config.Store) {
 	}
 	os.MkdirAll(filepath.Join(data, "templates"), 0o755)
 	os.WriteFile(filepath.Join(data, "templates", "t.json"), []byte(`{"id":"t","name":"T",
-	  "settings":[{"key":"motd","default":"x"}],
+	  "settings":[{"key":"motd","default":"x"},{"key":"pw","type":"password"}],
 	  "ports":[{"name":"game","default":42000}],
 	  "start":{"command":"does-not-matter"},
 	  "saves":{"dir":"world","file_extensions":[".sav"]}}`), 0o644)
@@ -291,5 +291,36 @@ func TestExistingInstallEndpoints(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(game, "start.sh")); err != nil {
 		t.Fatal("delete removed the game folder")
+	}
+}
+
+func TestSecretSettings(t *testing.T) {
+	srv, token, _ := setup(t)
+	body := `{"name":"s","template":"t","settings":{"pw":"hunter2"}}`
+	r, b := do(t, "POST", srv.URL+"/api/v1/servers", token, strings.NewReader(body), "application/json")
+	if r.StatusCode != 201 || strings.Contains(string(b), "hunter2") || !strings.Contains(string(b), `"secrets_set"`) {
+		t.Fatalf("create %d %s", r.StatusCode, b)
+	}
+	var st struct{ ID string }
+	json.Unmarshal(b, &st)
+	if _, b := do(t, "GET", srv.URL+"/api/v1/servers", token, nil, ""); strings.Contains(string(b), "hunter2") {
+		t.Fatalf("server list holds the password: %s", b)
+	}
+	r, b = do(t, "GET", srv.URL+"/api/v1/servers/"+st.ID+"/secrets/pw", token, nil, "")
+	if r.StatusCode != 200 || string(b) == "" || !strings.Contains(string(b), `"hunter2"`) || r.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("secret %d %s", r.StatusCode, b)
+	}
+	if r, _ := do(t, "GET", srv.URL+"/api/v1/servers/"+st.ID+"/secrets/pw", "", nil, ""); r.StatusCode != 401 {
+		t.Fatalf("secret without token %d", r.StatusCode)
+	}
+	if r, b := do(t, "GET", srv.URL+"/api/v1/servers/"+st.ID+"/secrets/motd", token, nil, ""); r.StatusCode != 400 {
+		t.Fatalf("non-secret setting %d %s", r.StatusCode, b)
+	}
+	if r, b := do(t, "GET", srv.URL+"/api/v1/servers/"+st.ID+"/secrets/nope", token, nil, ""); r.StatusCode != 404 {
+		t.Fatalf("unknown setting %d %s", r.StatusCode, b)
+	}
+	r, b = do(t, "PATCH", srv.URL+"/api/v1/servers/"+st.ID, token, strings.NewReader(`{"settings":{"pw":""}}`), "application/json")
+	if r.StatusCode != 200 || strings.Contains(string(b), "secrets_set") {
+		t.Fatalf("clear %d %s", r.StatusCode, b)
 	}
 }
