@@ -95,12 +95,18 @@ func TestRelayModeForwardsServerPorts(t *testing.T) {
 		t.Fatal(err)
 	}
 	game, admin := freePort(t), freePort(t)
-	if _, err := mgr.Create(servers.CreateRequest{Name: "World", Template: "g", Ports: map[string]int{"game": game, "admin": admin}}); err != nil {
+	srv, err := mgr.Create(servers.CreateRequest{Name: "World", Template: "g", Ports: map[string]int{"game": game, "admin": admin}})
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	svc := New(store, mgr, "test")
 	defer svc.Stop()
+	svc.hosts.lanLookup = func() string { return "192.168.1.50" }
+	if got := svc.ServerAddresses(context.Background(), srv.Status()); len(got) != 1 || got[0].Kind != "lan" ||
+		got[0].Address != fmt.Sprintf("192.168.1.50:%d", game) || !got[0].OK {
+		t.Fatalf("local mode addresses: %+v", got)
+	}
 	err = svc.Update(Update{Mode: "relay", Relay: &RelayUpdate{Address: ln.Addr().String(), Token: tok, Fingerprint: rs.Fingerprint()}})
 	if err != nil {
 		t.Fatal(err)
@@ -128,10 +134,27 @@ func TestRelayModeForwardsServerPorts(t *testing.T) {
 			t.Fatal("private port was forwarded")
 		}
 	}
+	got := svc.ServerAddresses(context.Background(), srv.Status())
+	if len(got) != 2 || got[0].Kind != "relay" || got[0].Address != fmt.Sprintf("play.example.com:%d", game) || !got[0].OK ||
+		got[1].Kind != "lan" || got[0].Protocol != "both" {
+		t.Fatalf("relay mode addresses: %+v", got)
+	}
 	// The relay now listens on the game port.
 	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", game), 2*time.Second)
 	if err != nil {
 		t.Fatalf("relay is not listening on the game port: %v", err)
 	}
 	c.Close()
+}
+
+func TestSkipVirtualInterfaces(t *testing.T) {
+	for name, skip := range map[string]bool{
+		"eth0": false, "enp3s0": false, "Wi-Fi": false, "Ethernet 2": false, "wlan0": false,
+		"docker0": true, "br-1a2b": true, "tailscale0": true, "wt0": true, "vEthernet (WSL)": true,
+		"veth12": true, "VirtualBox Host-Only Network": true, "utun3": true,
+	} {
+		if skipInterface(name) != skip {
+			t.Errorf("skipInterface(%q) = %v, want %v", name, !skip, skip)
+		}
+	}
 }

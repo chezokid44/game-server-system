@@ -111,6 +111,7 @@ func testManager(t *testing.T, upstream string, game string) (*Manager, string) 
 		"start":         map[string]any{"command": filepath.ToSlash(game), "args": []string{"--port", "{{.Ports.game}}", "{{if eq .Settings.motd \"skip\"}}--never{{end}}"}},
 		"stop":          map[string]any{"command": "stop", "timeout_seconds": 3},
 		"ready_pattern": `Done \([0-9.,]+s\)!`,
+		"query":         map[string]any{"type": "minecraft", "port": "game"},
 		"saves":         map[string]any{"dir": "world", "marker": "level.dat", "file_extensions": []string{".dat"}},
 	}
 	b, _ := json.Marshal(tmpl)
@@ -142,6 +143,22 @@ func waitState(t *testing.T, s *Server, want State) {
 		lines = append(lines, l.Stream+": "+l.Text)
 	}
 	t.Fatalf("state = %s (last error %q), want %s\nlogs:\n%s", st.State, st.LastError, want, strings.Join(lines, "\n"))
+}
+
+func waitPlayers(t *testing.T, s *Server, want int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	var p *Players
+	for time.Now().Before(deadline) {
+		if p = s.Status().Players; p != nil && p.Online != nil && *p.Online == want {
+			if p.Max == nil || *p.Max != 10 || len(p.Names) != 2 {
+				t.Fatalf("players %+v", p)
+			}
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("players = %+v, want %d online", p, want)
 }
 
 func waitLog(t *testing.T, s *Server, substr string) {
@@ -210,6 +227,10 @@ func TestLifecycle(t *testing.T) {
 	if s.Status().PID == 0 {
 		t.Fatal("no pid while running")
 	}
+	if st := s.Status(); st.Players == nil || !st.Players.Supported {
+		t.Fatalf("players while running: %+v", st.Players)
+	}
+	waitPlayers(t, s, 2)
 
 	// Console.
 	if err := s.SendCommand("say hello"); err != nil {
@@ -235,7 +256,7 @@ func TestLifecycle(t *testing.T) {
 	if err := s.Stop(); err != nil {
 		t.Fatal(err)
 	}
-	if st := s.Status(); st.State != StateStopped || *st.LastExitCode != 0 {
+	if st := s.Status(); st.State != StateStopped || *st.LastExitCode != 0 || st.Players != nil {
 		t.Fatalf("after stop: %+v", st)
 	}
 

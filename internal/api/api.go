@@ -244,10 +244,24 @@ func (a *API) reloadTemplates(w http.ResponseWriter, r *http.Request) {
 
 // ---- servers ----
 
+// serverStatus is a server's status plus the addresses players connect to.
+type serverStatus struct {
+	servers.Status
+	Addresses []network.ConnectAddress `json:"addresses"`
+}
+
+func (a *API) status(r *http.Request, s *servers.Server) serverStatus {
+	st := serverStatus{Status: s.Status(), Addresses: []network.ConnectAddress{}}
+	if a.net != nil {
+		st.Addresses = a.net.ServerAddresses(r.Context(), st.Status)
+	}
+	return st
+}
+
 func (a *API) listServers(w http.ResponseWriter, r *http.Request) {
-	out := []servers.Status{}
+	out := []serverStatus{}
 	for _, s := range a.m.List() {
-		out = append(out, s.Status())
+		out = append(out, a.status(r, s))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -263,12 +277,12 @@ func (a *API) createServer(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, s.Status())
+	writeJSON(w, http.StatusCreated, a.status(r, s))
 }
 
 func (a *API) getServer(w http.ResponseWriter, r *http.Request) {
 	if s, ok := a.server(w, r); ok {
-		writeJSON(w, http.StatusOK, s.Status())
+		writeJSON(w, http.StatusOK, a.status(r, s))
 	}
 }
 
@@ -283,7 +297,7 @@ func (a *API) updateServer(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.Status())
+	writeJSON(w, http.StatusOK, a.status(r, s))
 }
 
 func (a *API) deleteServer(w http.ResponseWriter, r *http.Request) {
@@ -304,7 +318,7 @@ func (a *API) action(fn func(*servers.Server) error) http.HandlerFunc {
 			writeErr(w, err)
 			return
 		}
-		writeJSON(w, http.StatusAccepted, s.Status())
+		writeJSON(w, http.StatusAccepted, a.status(r, s))
 	}
 }
 
@@ -325,7 +339,7 @@ func (a *API) stopServer(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, s.Status())
+		writeJSON(w, http.StatusOK, a.status(r, s))
 		return
 	}
 	go func() {
@@ -334,7 +348,7 @@ func (a *API) stopServer(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	time.Sleep(50 * time.Millisecond) // let the state change land in the reply
-	writeJSON(w, http.StatusAccepted, s.Status())
+	writeJSON(w, http.StatusAccepted, a.status(r, s))
 }
 
 func (a *API) restartServer(w http.ResponseWriter, r *http.Request) {
@@ -353,7 +367,7 @@ func (a *API) restartServer(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, s.Status())
+	writeJSON(w, http.StatusAccepted, a.status(r, s))
 }
 
 func (a *API) sendCommand(w http.ResponseWriter, r *http.Request) {
@@ -579,7 +593,7 @@ func (a *API) restoreSave(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.Status())
+	writeJSON(w, http.StatusOK, a.status(r, s))
 }
 
 func (a *API) deleteSave(w http.ResponseWriter, r *http.Request) {

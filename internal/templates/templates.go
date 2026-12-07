@@ -44,6 +44,9 @@ type Template struct {
 	// running as soon as the process starts.
 	ReadyPattern string   `json:"ready_pattern,omitempty"`
 	Saves        SaveSpec `json:"saves,omitempty"`
+	// Query says how the agent asks a running server how many players are
+	// online. Empty means the game has no supported query method.
+	Query QuerySpec `json:"query,omitempty"`
 
 	// Source is where the template was loaded from ("builtin" or a file path).
 	Source string `json:"source"`
@@ -152,6 +155,23 @@ type ConsoleSpec struct {
 	OS string `json:"os,omitempty"`
 }
 
+// Query types.
+const (
+	QueryMinecraft    = "minecraft"     // Minecraft Java server list ping
+	QueryOpenTTDAdmin = "openttd-admin" // OpenTTD admin port ("clients" over rcon)
+	QueryA2S          = "a2s"           // Steam/Source A2S_INFO and A2S_PLAYER over UDP
+)
+
+// QuerySpec describes how to count a running server's players.
+type QuerySpec struct {
+	// Type is "minecraft", "openttd-admin" or "a2s". Empty or "none" turns
+	// player counts off.
+	Type string `json:"type,omitempty"`
+	// Port names the template port the query uses. The agent connects to it
+	// on 127.0.0.1.
+	Port string `json:"port,omitempty"`
+}
+
 // SaveSpec describes where a game keeps its save data.
 type SaveSpec struct {
 	// Dir is the directory (relative to the server files) that backups capture
@@ -241,6 +261,15 @@ func (t *Template) Validate() error {
 		}
 	default:
 		return fmt.Errorf("template %s: unknown console type %q", t.ID, t.Console.Type)
+	}
+	switch t.Query.Type {
+	case "", "none":
+	case QueryMinecraft, QueryOpenTTDAdmin, QueryA2S:
+		if !ports[t.Query.Port] {
+			return fmt.Errorf("template %s: query.port must name one of the template's ports", t.ID)
+		}
+	default:
+		return fmt.Errorf("template %s: unknown query type %q (use minecraft, openttd-admin or a2s)", t.ID, t.Query.Type)
 	}
 	for _, f := range t.Files {
 		switch f.Format {

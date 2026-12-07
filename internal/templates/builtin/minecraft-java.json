@@ -44,6 +44,7 @@
     "args": ["-Xms{{.Settings.memory_mb}}M", "-Xmx{{.Settings.memory_mb}}M", "-jar", "server.jar", "nogui"]
   },
   "stop": {"command": "stop", "timeout_seconds": 60},
+  "query": {"type": "minecraft", "port": "game"},
   "ready_pattern": "Done \\([0-9.,]+s\\)!",
   "saves": {"dir": "world", "marker": "level.dat", "pre_backup_command": "save-all flush", "pre_backup_wait_seconds": 5, "exclude": ["session.lock"]}
 }

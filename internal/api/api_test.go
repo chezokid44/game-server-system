@@ -124,6 +124,12 @@ func TestServerCRUDAndSaves(t *testing.T) {
 		t.Fatalf("status %+v", st)
 	}
 	id := st.ID
+	var withAddrs struct {
+		Addresses []map[string]any `json:"addresses"`
+	}
+	if err := json.Unmarshal(b, &withAddrs); err != nil || withAddrs.Addresses == nil {
+		t.Fatalf("status has no addresses list: %s", b)
+	}
 
 	r, b = do(t, "POST", base+"/servers/"+id+"/start", token, nil, "")
 	if r.StatusCode != 409 {

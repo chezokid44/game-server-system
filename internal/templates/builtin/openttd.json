@@ -44,5 +44,6 @@
   },
   "stop": {"command": "quit", "timeout_seconds": 30},
   "console": {"type": "openttd-admin", "port": "admin", "os": "windows"},
+  "query": {"type": "openttd-admin", "port": "admin"},
   "saves": {"dir": "save", "file_extensions": [".sav"], "load_setting": "load_save"}
 }

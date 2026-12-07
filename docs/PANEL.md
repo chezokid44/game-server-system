@@ -11,6 +11,7 @@ From the panel admins can:
 - upload saves (a zip of the save folder, or a single save file for games such as OpenTTD), back up, download, restore and delete them
 - change a server's settings, ports and options, or delete it
 - add, edit and remove hosts, and manage panel users
+- see each server's address and how many players are online on the server list, and on a server's **Details** tab every address players can use (private network or VPS relay, and the local network) with copy buttons, plus the names of the players online
 - choose each host's network option (Tailscale, NetBird or VPS relay) and see the addresses players use, under **Network** (see [NETWORKING.md](NETWORKING.md))
 
 ## Where to run it

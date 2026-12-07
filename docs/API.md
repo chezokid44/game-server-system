@@ -68,6 +68,19 @@ Also `crashed` (exited on its own; the agent restarts it up to 3 times in 10 min
 | `GET /api/v1/servers/{id}/logs?lines=200&after=SEQ` | Recent console and agent lines. Each line has `seq`, `time`, `stream` (`stdout`, `stderr`, `stdin` or `agent`) and `text`. |
 | `GET /api/v1/servers/{id}/logs/stream?lines=100` | Live console as Server-Sent Events (`event: log`, JSON `data`). |
 
+Server status fields worth knowing (besides `id`, `name`, `state`, `ports`, `settings`, ...):
+
+- `addresses`: where players connect, one entry per player-facing port and route, best first. Each has `kind` (`tailscale`, `netbird` or `relay` for the option chosen on the Network page, `lan` for this machine's own address on its local network), `label`, `port_name`, `protocol`, `address` (`host:port`), `ok`, and `error` when that route is not usable yet (for example "Tailscale is not connected"; `address` is then empty). Private ports such as OpenTTD's admin port are never listed. The local address is detected from the network adapters (virtual adapters such as Docker, WSL and VPN interfaces are skipped); inside a Docker container without host networking it is the container's address.
+- `players`: only while the server is `running`. `supported` is false when the game's template has no query method, and the count is then unknown. Otherwise `online` (null until the first answer), `max`, `names` (when the game reports them; Minecraft lists at most 12), `checked_at` and `error` from the last failed check. The agent asks the game at most every 10 seconds, and only while someone reads the status, so the first read after a start may show `online: null`.
+
+```json
+"addresses": [
+  {"kind": "relay", "label": "VPS relay", "port_name": "game", "protocol": "tcp", "address": "203.0.113.10:25565", "ok": true},
+  {"kind": "lan", "label": "Local network", "port_name": "game", "protocol": "tcp", "address": "192.168.1.20:25565", "ok": true}
+],
+"players": {"supported": true, "online": 2, "max": 10, "names": ["Alex", "Steve"], "checked_at": "2026-12-07T20:32:54Z"}
+```
+
 Create body:
 
 ```json
