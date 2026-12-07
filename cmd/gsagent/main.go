@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -44,6 +45,8 @@ Usage:
   gsagent token list   [--data DIR]              list API tokens
   gsagent token revoke NAME [--data DIR]         delete an API token
   gsagent templates [--data DIR]                 list available game templates
+  gsagent detect FOLDER [--data DIR]             show how the agent would add a game that
+                                                 is already installed in FOLDER
   gsagent relay   [--data DIR] [--listen ADDR]   run the VPS relay that forwards players
                                                  to agents without open ports at home
   gsagent relay token create|list|revoke [NAME]  manage agent tokens on the relay
@@ -94,6 +97,8 @@ func run(args []string) error {
 		return cmdUser(args[1:])
 	case "token":
 		return cmdToken(args[1:])
+	case "detect":
+		return cmdDetect(args[1:])
 	case "templates":
 		return cmdTemplates(args[1:])
 	case "relay":
@@ -506,4 +511,64 @@ func cmdTemplates(args []string) error {
 		fmt.Fprintf(tw, "%s\t%s\t%s\n", t.ID, t.Name, t.Source)
 	}
 	return tw.Flush()
+}
+
+func cmdDetect(args []string) error {
+	fs := flag.NewFlagSet("detect", flag.ExitOnError)
+	data := dataFlag(fs)
+	pos, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return fmt.Errorf("usage: gsagent detect FOLDER")
+	}
+	if err := runAsDataOwner(*data); err != nil {
+		return err
+	}
+	reg, err := templates.NewRegistry(filepath.Join(*data, "templates"))
+	if err != nil && reg == nil {
+		return err
+	}
+	m, err := servers.NewManager(*data, reg)
+	if err != nil {
+		return err
+	}
+	d, err := m.Detect(pos[0])
+	if err != nil {
+		return err
+	}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintf(tw, "Folder\t%s\n", d.Path)
+	fmt.Fprintf(tw, "Game\t%s (template %s)\n", d.Game, d.Template)
+	fmt.Fprintf(tw, "Name\t%s\n", d.Name)
+	for _, k := range sortedKeys(d.Settings) {
+		fmt.Fprintf(tw, "Setting %s\t%s\n", k, d.Settings[k])
+	}
+	for _, k := range sortedKeys(d.Ports) {
+		fmt.Fprintf(tw, "Port %s\t%d\n", k, d.Ports[k])
+	}
+	for i, p := range d.Programs {
+		label := ""
+		if i == 0 {
+			label = "Programs found"
+		}
+		fmt.Fprintf(tw, "%s\t%s\n", label, p)
+	}
+	tw.Flush()
+	for _, n := range d.Notes {
+		fmt.Println("Note:", n)
+	}
+	fmt.Println("\nAdd it in the web panel (New server, Use a game that is already installed)")
+	fmt.Println("or with POST /api/v1/servers and \"install_dir\" (see docs/API.md).")
+	return nil
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

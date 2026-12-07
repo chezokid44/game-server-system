@@ -129,16 +129,21 @@ type FileSpec struct {
 
 // StartSpec is the command that runs the server.
 type StartSpec struct {
-	Command string            `json:"command"`
-	Args    []string          `json:"args,omitempty"`
-	Env     map[string]string `json:"env,omitempty"`
-	WorkDir string            `json:"workdir,omitempty"`
+	Command string   `json:"command"`
+	Args    []string `json:"args,omitempty"`
+	// ArgsLine is rendered and split into more arguments (after Args) the
+	// way a shell would split words, honouring double and single quotes. It
+	// lets an admin type a whole command line into one setting.
+	ArgsLine string            `json:"args_line,omitempty"`
+	Env      map[string]string `json:"env,omitempty"`
+	WorkDir  string            `json:"workdir,omitempty"`
 }
 
 // StopSpec describes a graceful stop.
 type StopSpec struct {
-	// Command is written to the server console (stdin). Empty means the agent
-	// sends an interrupt signal (or kills the process on Windows).
+	// Command is written to the server console (stdin). Go template. Empty
+	// (after rendering) means the agent sends an interrupt signal (or kills
+	// the process on Windows).
 	Command        string `json:"command,omitempty"`
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
 }
@@ -182,6 +187,9 @@ type SaveSpec struct {
 	Marker string `json:"marker,omitempty"`
 	// FileExtensions allows single-file uploads (e.g. ".sav").
 	FileExtensions []string `json:"file_extensions,omitempty"`
+	// FileExtensionsSetting names a setting holding more allowed extensions,
+	// separated by spaces or commas.
+	FileExtensionsSetting string `json:"file_extensions_setting,omitempty"`
 	// LoadSetting is set to the restored file's path (relative to the server
 	// files) after a single-file restore.
 	LoadSetting string `json:"load_setting,omitempty"`
@@ -194,6 +202,10 @@ type SaveSpec struct {
 	// lock files the running game holds open.
 	Exclude []string `json:"exclude,omitempty"`
 }
+
+// CustomID is the built-in template for any game that is already installed
+// on the machine: the admin supplies the program and its arguments.
+const CustomID = "custom"
 
 var validID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
@@ -270,6 +282,9 @@ func (t *Template) Validate() error {
 		}
 	default:
 		return fmt.Errorf("template %s: unknown query type %q (use minecraft, openttd-admin or a2s)", t.ID, t.Query.Type)
+	}
+	if k := t.Saves.FileExtensionsSetting; k != "" && !seen[k] {
+		return fmt.Errorf("template %s: saves.file_extensions_setting must name one of the template's settings", t.ID)
 	}
 	for _, f := range t.Files {
 		switch f.Format {

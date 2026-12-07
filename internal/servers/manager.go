@@ -157,8 +157,11 @@ type CreateRequest struct {
 	Ports          map[string]int    `json:"ports"`
 	AutoStart      bool              `json:"auto_start"`
 	RestartOnCrash *bool             `json:"restart_on_crash"`
-	// Install starts the install right away.
+	// Install starts the install right away. Ignored with InstallDir.
 	Install bool `json:"install"`
+	// InstallDir adds a game that is already installed in this folder
+	// instead of installing a new copy. See Detect.
+	InstallDir string `json:"install_dir,omitempty"`
 }
 
 var slugRe = regexp.MustCompile(`[^a-z0-9]+`)
@@ -194,8 +197,28 @@ func (m *Manager) Create(req CreateRequest) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	installDir := ""
+	if strings.TrimSpace(req.InstallDir) != "" {
+		if installDir, err = m.CleanInstallDir(req.InstallDir); err != nil {
+			return nil, err
+		}
+		if err := checkWritable(installDir); err != nil {
+			return nil, err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if installDir != "" {
+		for _, other := range m.servers {
+			other.mu.Lock()
+			used := other.cfg.InstallDir != "" && samePath(other.cfg.InstallDir, installDir)
+			name := other.cfg.Name
+			other.mu.Unlock()
+			if used {
+				return nil, fmt.Errorf("%s is already used by the server %q", installDir, name)
+			}
+		}
+	}
 	ports, err := m.allocatePortsLocked(t, req.Ports, "")
 	if err != nil {
 		return nil, err
@@ -223,7 +246,17 @@ func (m *Manager) Create(req CreateRequest) (*Server, error) {
 		CreatedAt:      time.Now().UTC(),
 	}
 	dir := filepath.Join(m.dataDir, "servers", id)
-	if err := os.MkdirAll(filepath.Join(dir, "files"), 0o755); err != nil {
+	filesDir := filepath.Join(dir, "files")
+	if installDir != "" {
+		// The game is already installed: run it where it is.
+		now := cfg.CreatedAt
+		cfg.InstallDir = installDir
+		cfg.Installed = true
+		cfg.InstalledAt = &now
+		filesDir = dir
+		req.Install = false
+	}
+	if err := os.MkdirAll(filesDir, 0o755); err != nil {
 		return nil, err
 	}
 	s := m.newServer(dir, cfg)
@@ -329,7 +362,8 @@ func (s *Server) setSettingLocked(key, value string) error {
 	return s.saveLocked()
 }
 
-// Delete removes a stopped server and all its files.
+// Delete removes a stopped server with its files, saves and backups. A game
+// folder the server was added from (InstallDir) is left alone.
 func (m *Manager) Delete(id string) error {
 	s, err := m.Get(id)
 	if err != nil {

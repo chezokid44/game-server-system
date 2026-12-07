@@ -83,6 +83,8 @@ Options: `--role agent|relay|panel`, `--listen ADDR`, `--user root` (run as root
 4. Press **Start** and watch the console.
 5. Optional: under **Saves**, upload an existing world (a zip of the world folder) or an OpenTTD `.sav`, stop the server and **Restore** it.
 
+**Already have a game server installed?** Press **New server**, choose **Use a game that is already installed**, and type or browse to its folder. The agent recognises Minecraft and OpenTTD servers and fills in their settings; for any other game it lists the programs it found so you can pick the server program and add its arguments. Nothing is downloaded, and deleting the server in the panel never deletes the game folder. On Linux the agent runs as the `gsagent` user, so give it access first, for example `sudo chown -R gsagent: /opt/mygame`. In Docker, only folders you mount into the container can be used.
+
 On your home network players can already join at `<this machine's IP>:<port>` (the port is shown on the server card), if your firewall allows it. For players outside, continue below.
 
 ## 4. Let players in from outside

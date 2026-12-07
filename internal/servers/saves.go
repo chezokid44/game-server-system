@@ -163,14 +163,15 @@ func (s *Server) UploadSave(name, filename string, r io.Reader) (SaveInfo, error
 		format = "zip"
 	} else {
 		ext := strings.ToLower(filepath.Ext(filename))
-		for _, allowed := range t.Saves.FileExtensions {
+		exts := s.saveExtensions(t)
+		for _, allowed := range exts {
 			if strings.ToLower(allowed) == ext {
 				format = "file"
 			}
 		}
 		if format == "" {
 			os.RemoveAll(dir)
-			allowed := append([]string{".zip"}, t.Saves.FileExtensions...)
+			allowed := append([]string{".zip"}, exts...)
 			return SaveInfo{}, fmt.Errorf("unsupported save file for %s; upload one of: %s", t.Name, strings.Join(allowed, ", "))
 		}
 	}
@@ -195,6 +196,28 @@ func writeSaveInfo(dir string, info SaveInfo) error {
 	return writeFileAtomic(filepath.Join(dir, "save.json"), data)
 }
 
+// saveExtensions lists the file types that can be uploaded as single save
+// files: the template's own plus any in its file_extensions_setting.
+func (s *Server) saveExtensions(t *templates.Template) []string {
+	exts := append([]string(nil), t.Saves.FileExtensions...)
+	if k := t.Saves.FileExtensionsSetting; k != "" {
+		s.mu.Lock()
+		v := s.settings[k]
+		s.mu.Unlock()
+		for _, e := range strings.FieldsFunc(v, func(r rune) bool { return r == ' ' || r == ',' || r == ';' }) {
+			e = strings.ToLower(strings.TrimSpace(e))
+			if e == "" || e == "." || e == ".zip" {
+				continue
+			}
+			if !strings.HasPrefix(e, ".") {
+				e = "." + e
+			}
+			exts = append(exts, e)
+		}
+	}
+	return exts
+}
+
 func (s *Server) saveRoot(t *templates.Template) (string, string, error) {
 	if t.Saves.Dir == "" {
 		return "", "", fmt.Errorf("%s does not define a save folder", t.Name)
@@ -202,6 +225,9 @@ func (s *Server) saveRoot(t *templates.Template) (string, string, error) {
 	rel, err := render(t.Saves.Dir, s.renderCtx())
 	if err != nil {
 		return "", "", err
+	}
+	if strings.TrimSpace(rel) == "" {
+		return "", "", fmt.Errorf("no save folder is set; set it in the server's settings")
 	}
 	abs, err := archive.SafeJoin(s.filesDir(), rel)
 	if err != nil {
@@ -382,7 +408,9 @@ func (s *Server) Restore(id string) error {
 	if err := os.MkdirAll(filepath.Dir(root), 0o755); err != nil {
 		return err
 	}
-	if err := os.Rename(src, root); err != nil {
+	// moveDir copies when the game folder is on another drive than the
+	// agent's data folder (an existing install).
+	if err := moveDir(src, root); err != nil {
 		return err
 	}
 	s.agentLog("restored save %s", info.Name)

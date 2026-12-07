@@ -49,10 +49,11 @@ Example: `"{{if eq .OS \"windows\"}}win64{{else}}linux{{end}}"`.
   "start": {
     "command": "bin/server{{.Exe}}",            // relative to the server folder, absolute, or a name on PATH
     "args": ["-port", "{{.Ports.game}}", "{{if eq .Settings.pvp \"true\"}}-pvp{{end}}"],  // empty args are dropped
+    "args_line": "{{.Settings.extra_args}}",   // optional: rendered, then split like a shell command line and added after args
     "env": {"SERVER_NAME": "{{.Name}}"},
     "workdir": ""                                // optional, relative to the server folder
   },
-  "stop": {"command": "quit", "timeout_seconds": 30},   // console command; killed after the timeout
+  "stop": {"command": "quit", "timeout_seconds": 30},   // console command (Go template); killed after the timeout
   "console": {"type": "openttd-admin", "port": "admin", "os": "windows"},  // optional, see below
   "ready_pattern": "Server started",                    // regex on console output; optional
   "query": {"type": "a2s", "port": "game"},             // optional: how to count players, see below
@@ -61,6 +62,7 @@ Example: `"{{if eq .OS \"windows\"}}win64{{else}}linux{{end}}"`.
     "dir": "saves",                    // folder backed up and replaced on restore
     "marker": "world.db",              // optional: finds the save root inside uploaded zips
     "file_extensions": [".sav"],       // optional: allow single-file uploads
+    "file_extensions_setting": "exts", // optional: a setting with more extensions, separated by spaces
     "load_setting": "load_save",       // optional: set to the restored file's path
     "pre_backup_command": "save",      // optional: sent before backing up a running server
     "pre_backup_wait_seconds": 5,
@@ -69,9 +71,17 @@ Example: `"{{if eq .OS \"windows\"}}win64{{else}}linux{{end}}"`.
 }
 ```
 
-If `stop.command` is empty the agent sends SIGTERM on Linux and ends the process on Windows.
+A `start.command` without a slash is looked for in the server folder first, then on `PATH`.
+
+If `stop.command` is empty (after rendering) the agent sends SIGTERM on Linux and ends the process on Windows.
 
 Console commands (and the stop command) go to the server's stdin unless `console` says otherwise. `"type": "openttd-admin"` sends them over OpenTTD's admin port instead, logging in with `{{.Secret}}`, a random password the agent keeps per server. OpenTTD needs this on Windows, where its dedicated server does not read stdin.
+
+## Games that are already installed
+
+Admins can add a game that is already on the machine (New server, **Use a game that is already installed** in the panel, or `install_dir` in the API). The server folder is then the game's own folder: every path in the template is relative to it, and install steps never run. Templates do not need anything special for this, but settings that say where things are (like the built-in Minecraft template's `jar` and `level_name`, or OpenTTD's `program_dir`) let the same template fit installs that were not made by the agent.
+
+The built-in `custom` template covers any other game. Its settings are the program to run, its arguments (`args_line`, where `{{.Ports.game}}` also works), the stop command, the save folder and extra save file types. It has one `game` port (TCP and UDP) and no install steps. The panel only offers it for existing installs.
 
 ## Player counts
 

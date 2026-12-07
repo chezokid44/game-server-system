@@ -43,6 +43,9 @@ var (
 	ErrNotRunning   = errors.New("server is not running")
 	ErrRunning      = errors.New("server is running; stop it first")
 	ErrNotInstalled = errors.New("server is not installed; install it first")
+	// ErrExistingInstall is returned when asked to install over a game
+	// folder that was already on the machine.
+	ErrExistingInstall = errors.New("this server uses a game that was already installed on the machine; update the game in its own folder instead")
 )
 
 // ServerConfig is what the agent persists for each server (server.json).
@@ -53,6 +56,10 @@ type ServerConfig struct {
 	Settings map[string]string `json:"settings"`
 	Ports    map[string]int    `json:"ports"`
 	Vars     map[string]string `json:"vars,omitempty"`
+	// InstallDir, when set, is a game folder that was already on the
+	// machine. The agent uses it in place of its own files folder and never
+	// installs into it, moves it or deletes it.
+	InstallDir string `json:"install_dir,omitempty"`
 	// Secret is a random per-server password templates can use as
 	// {{.Secret}}, e.g. for a game's remote admin console.
 	Secret         string     `json:"secret,omitempty"`
@@ -96,16 +103,18 @@ type PortInfo struct {
 
 // Status is a snapshot of a server for the API.
 type Status struct {
-	ID           string            `json:"id"`
-	Name         string            `json:"name"`
-	Template     string            `json:"template"`
-	TemplateName string            `json:"template_name"`
-	State        State             `json:"state"`
-	Installed    bool              `json:"installed"`
-	InstalledAt  *time.Time        `json:"installed_at,omitempty"`
-	Settings     map[string]string `json:"settings"`
-	Ports        []PortInfo        `json:"ports"`
-	Vars         map[string]string `json:"vars,omitempty"`
+	ID           string     `json:"id"`
+	Name         string     `json:"name"`
+	Template     string     `json:"template"`
+	TemplateName string     `json:"template_name"`
+	State        State      `json:"state"`
+	Installed    bool       `json:"installed"`
+	InstalledAt  *time.Time `json:"installed_at,omitempty"`
+	// InstallDir is set for servers that use an existing game folder.
+	InstallDir string            `json:"install_dir,omitempty"`
+	Settings   map[string]string `json:"settings"`
+	Ports      []PortInfo        `json:"ports"`
+	Vars       map[string]string `json:"vars,omitempty"`
 	// Secret is a random per-server password templates can use as
 	// {{.Secret}}, e.g. for a game's remote admin console.
 	Secret         string     `json:"secret,omitempty"`
@@ -123,7 +132,15 @@ type Status struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-func (s *Server) filesDir() string { return filepath.Join(s.dir, "files") }
+// filesDir is the game's folder: the agent's own files folder, or the
+// existing install the server was added from. InstallDir never changes after
+// creation, so reading it without the lock is safe.
+func (s *Server) filesDir() string {
+	if s.cfg.InstallDir != "" {
+		return s.cfg.InstallDir
+	}
+	return filepath.Join(s.dir, "files")
+}
 func (s *Server) savesDir() string { return filepath.Join(s.dir, "saves") }
 func (s *Server) logsDir() string  { return filepath.Join(s.dir, "logs") }
 
@@ -179,6 +196,7 @@ func (s *Server) Status() Status {
 		State:          s.state,
 		Installed:      s.cfg.Installed,
 		InstalledAt:    s.cfg.InstalledAt,
+		InstallDir:     s.cfg.InstallDir,
 		Settings:       copyMap(s.settings),
 		Vars:           copyMap(s.cfg.Vars),
 		AutoStart:      s.cfg.AutoStart,
@@ -248,6 +266,9 @@ func (s *Server) Install() error {
 	t, err := s.template()
 	if err != nil {
 		return err
+	}
+	if s.cfg.InstallDir != "" {
+		return ErrExistingInstall
 	}
 	s.mu.Lock()
 	if s.isActiveLocked() {
@@ -382,6 +403,11 @@ func resolveCommand(name, dir string) (string, error) {
 	if strings.ContainsAny(name, `/\`) {
 		return filepath.Join(dir, filepath.FromSlash(name)), nil
 	}
+	// A program in the game folder itself (e.g. "valheim_server.x86_64" in
+	// an existing install) wins over one of the same name on PATH.
+	if st, err := os.Stat(filepath.Join(dir, name)); err == nil && st.Mode().IsRegular() {
+		return filepath.Join(dir, name), nil
+	}
 	return exec.LookPath(name)
 }
 
@@ -419,7 +445,10 @@ func (s *Server) startLocked(t *templates.Template) error {
 	if err != nil {
 		return err
 	}
-	bin, err := resolveCommand(cmdName, s.filesDir())
+	if strings.TrimSpace(cmdName) == "" {
+		return fmt.Errorf("no program to run: set it in the server's settings")
+	}
+	bin, err := resolveCommand(strings.TrimSpace(cmdName), s.filesDir())
 	if err != nil {
 		return fmt.Errorf("start command: %w", err)
 	}
@@ -432,6 +461,22 @@ func (s *Server) startLocked(t *templates.Template) error {
 		if v != "" {
 			args = append(args, v)
 		}
+	}
+	if t.Start.ArgsLine != "" {
+		line, err := render(t.Start.ArgsLine, rc)
+		if err != nil {
+			return err
+		}
+		// The line usually comes from a setting; let it use {{.Ports.game}}
+		// and the other variables too.
+		if line, err = render(line, rc); err != nil {
+			return fmt.Errorf("arguments: %w", err)
+		}
+		extra, err := splitArgs(line)
+		if err != nil {
+			return fmt.Errorf("arguments: %w", err)
+		}
+		args = append(args, extra...)
 	}
 	workDir := s.filesDir()
 	if t.Start.WorkDir != "" {
@@ -609,10 +654,16 @@ func (s *Server) Stop() error {
 	s.mu.Unlock()
 
 	if !alreadyStopping {
-		if t.Stop.Command != "" && stdin != nil {
-			s.agentLog("sending stop command: %s", t.Stop.Command)
-			s.logs.add("stdin", t.Stop.Command)
-			if err := s.writeConsole(t, stdin, t.Stop.Command); err != nil {
+		stopCmd, err := render(t.Stop.Command, s.renderCtx())
+		if err != nil {
+			s.agentLog("stop command: %v", err)
+			stopCmd = ""
+		}
+		stopCmd = strings.TrimSpace(stopCmd)
+		if stopCmd != "" && stdin != nil {
+			s.agentLog("sending stop command: %s", stopCmd)
+			s.logs.add("stdin", stopCmd)
+			if err := s.writeConsole(t, stdin, stopCmd); err != nil {
 				s.agentLog("could not send stop command: %v", err)
 				_ = interruptProcess(cmd.Process)
 			}

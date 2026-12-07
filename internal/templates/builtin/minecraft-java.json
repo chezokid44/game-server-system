@@ -13,6 +13,8 @@
     {"key": "difficulty", "label": "Difficulty", "type": "select", "options": ["peaceful", "easy", "normal", "hard"], "default": "normal"},
     {"key": "online_mode", "label": "Online mode", "description": "Check players against Mojang accounts. Leave on unless you know why not.", "type": "bool", "default": "true"},
     {"key": "whitelist", "label": "Whitelist", "description": "Only allow whitelisted players. Add players with the console command: whitelist add <name>", "type": "bool", "default": "false"},
+    {"key": "jar", "label": "Server jar", "description": "Jar file to run, relative to the server folder. Leave as server.jar for servers the agent installed; change it for an existing Paper, Spigot or Fabric server.", "default": "server.jar"},
+    {"key": "level_name", "label": "World folder", "description": "Folder of the world the server loads (level-name in server.properties). Backups and restores use this folder.", "default": "world"},
     {"key": "java_path", "label": "Java executable", "description": "Leave empty to let the agent download the right Java version. Set a path to use your own Java install.", "default": ""}
   ],
   "ports": [
@@ -36,15 +38,15 @@
       "online-mode": "{{.Settings.online_mode}}",
       "white-list": "{{.Settings.whitelist}}",
       "enforce-whitelist": "{{.Settings.whitelist}}",
-      "level-name": "world"
+      "level-name": "{{.Settings.level_name}}"
     }}
   ],
   "start": {
     "command": "{{if .Settings.java_path}}{{.Settings.java_path}}{{else}}runtime/java/bin/java{{.Exe}}{{end}}",
-    "args": ["-Xms{{.Settings.memory_mb}}M", "-Xmx{{.Settings.memory_mb}}M", "-jar", "server.jar", "nogui"]
+    "args": ["-Xms{{.Settings.memory_mb}}M", "-Xmx{{.Settings.memory_mb}}M", "-jar", "{{.Settings.jar}}", "nogui"]
   },
   "stop": {"command": "stop", "timeout_seconds": 60},
   "query": {"type": "minecraft", "port": "game"},
   "ready_pattern": "Done \\([0-9.,]+s\\)!",
-  "saves": {"dir": "world", "marker": "level.dat", "pre_backup_command": "save-all flush", "pre_backup_wait_seconds": 5, "exclude": ["session.lock"]}
+  "saves": {"dir": "{{.Settings.level_name}}", "marker": "level.dat", "pre_backup_command": "save-all flush", "pre_backup_wait_seconds": 5, "exclude": ["session.lock"]}
 }
