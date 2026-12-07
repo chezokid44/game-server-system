@@ -7,6 +7,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -245,5 +246,50 @@ func TestNetworkSettings(t *testing.T) {
 	}
 	if r, _ := do(t, "POST", srv.URL+"/api/v1/network/zerotier/up", token, nil, ""); r.StatusCode != 502 {
 		t.Fatalf("unknown provider: %d", r.StatusCode)
+	}
+}
+
+func TestExistingInstallEndpoints(t *testing.T) {
+	srv, token, _ := setup(t)
+	game := t.TempDir()
+	os.MkdirAll(filepath.Join(game, "saves"), 0o755)
+	os.WriteFile(filepath.Join(game, "start.sh"), []byte("#!/bin/sh\n"), 0o755)
+	os.WriteFile(filepath.Join(game, "start.bat"), []byte("@echo off\n"), 0o644)
+
+	r, b := do(t, "GET", srv.URL+"/api/v1/browse?path="+url.QueryEscape(filepath.Dir(game)), token, nil, "")
+	if r.StatusCode != 200 || !strings.Contains(string(b), filepath.Base(game)) {
+		t.Fatalf("browse %d %s", r.StatusCode, b)
+	}
+	body, _ := json.Marshal(map[string]string{"path": game})
+	r, b = do(t, "POST", srv.URL+"/api/v1/detect", token, bytes.NewReader(body), "application/json")
+	var d servers.Detection
+	json.Unmarshal(b, &d)
+	if r.StatusCode != 200 || d.Template != "custom" || d.Settings["save_dir"] != "saves" || !strings.HasPrefix(d.Settings["command"], "start.") {
+		t.Fatalf("detect %d %s", r.StatusCode, b)
+	}
+	r, b = do(t, "POST", srv.URL+"/api/v1/detect", token, strings.NewReader(`{"path":"not/absolute"}`), "application/json")
+	if r.StatusCode != 400 {
+		t.Fatalf("detect relative path %d %s", r.StatusCode, b)
+	}
+
+	body, _ = json.Marshal(map[string]any{"name": d.Name, "template": d.Template, "settings": d.Settings, "install_dir": game})
+	r, b = do(t, "POST", srv.URL+"/api/v1/servers", token, bytes.NewReader(body), "application/json")
+	var st struct {
+		ID         string `json:"id"`
+		State      string `json:"state"`
+		InstallDir string `json:"install_dir"`
+	}
+	json.Unmarshal(b, &st)
+	if r.StatusCode != 201 || st.State != "stopped" || st.InstallDir != game {
+		t.Fatalf("create %d %s", r.StatusCode, b)
+	}
+	if r, b := do(t, "POST", srv.URL+"/api/v1/servers/"+st.ID+"/install", token, nil, ""); r.StatusCode != 409 {
+		t.Fatalf("install over existing %d %s", r.StatusCode, b)
+	}
+	if r, _ := do(t, "DELETE", srv.URL+"/api/v1/servers/"+st.ID, token, nil, ""); r.StatusCode != 204 {
+		t.Fatalf("delete %d", r.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(game, "start.sh")); err != nil {
+		t.Fatal("delete removed the game folder")
 	}
 }

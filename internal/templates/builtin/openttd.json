@@ -9,6 +9,7 @@
     {"key": "opengfx_version", "label": "OpenGFX version", "default": "7.1"},
     {"key": "server_name", "label": "Server name", "default": "OpenTTD server"},
     {"key": "game_type", "label": "Visibility", "description": "local: not listed anywhere (players join by address, e.g. over your private network). invite-only: joinable with an invite code. public: listed in the in-game server list.", "type": "select", "options": ["local", "invite-only", "public"], "default": "local"},
+    {"key": "program_dir", "label": "Program folder", "description": "Folder holding the openttd program, relative to the server folder. Leave as game for servers the agent installed; an existing install found in the folder itself uses \".\".", "default": "game"},
     {"key": "load_save", "label": "Savegame to load", "description": "Path of a .sav file relative to the server folder, e.g. save/mygame.sav. Set automatically when you restore an uploaded .sav. Empty starts a new game.", "default": ""}
   ],
   "ports": [
@@ -39,7 +40,7 @@
     }}
   ],
   "start": {
-    "command": "game/openttd{{.Exe}}",
+    "command": "{{.Settings.program_dir}}/openttd{{.Exe}}",
     "args": ["-D", "0.0.0.0:{{.Ports.game}}", "-c", "{{.ServerDir}}/openttd.cfg", "{{if .Settings.load_save}}-g{{end}}", "{{if .Settings.load_save}}{{.ServerDir}}/{{.Settings.load_save}}{{end}}"]
   },
   "stop": {"command": "quit", "timeout_seconds": 30},

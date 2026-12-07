@@ -416,7 +416,7 @@ func TestBuiltinTemplatesLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"minecraft-java", "openttd"} {
+	for _, id := range []string{"minecraft-java", "openttd", "custom"} {
 		tm, ok := reg.Get(id)
 		if !ok {
 			t.Fatalf("missing builtin %s", id)
@@ -434,6 +434,9 @@ func TestBuiltinTemplatesLoad(t *testing.T) {
 			}
 		}
 		check(tm.Start.Command)
+		check(tm.Start.ArgsLine)
+		check(tm.Stop.Command)
+		check(tm.Saves.Dir)
 		for _, a := range tm.Start.Args {
 			check(a)
 		}

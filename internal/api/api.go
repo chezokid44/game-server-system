@@ -44,6 +44,9 @@ func New(m *servers.Manager, cfg *config.Store, netsvc *network.Service, version
 	auth("GET /api/v1/templates/{id}", a.getTemplate)
 	auth("POST /api/v1/templates/reload", a.reloadTemplates)
 
+	auth("GET /api/v1/browse", a.browse)
+	auth("POST /api/v1/detect", a.detect)
+
 	auth("GET /api/v1/servers", a.listServers)
 	auth("POST /api/v1/servers", a.createServer)
 	auth("GET /api/v1/servers/{id}", a.getServer)
@@ -171,7 +174,8 @@ func writeErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, servers.ErrNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, servers.ErrBusy), errors.Is(err, servers.ErrRunning),
-		errors.Is(err, servers.ErrNotRunning), errors.Is(err, servers.ErrNotInstalled):
+		errors.Is(err, servers.ErrNotRunning), errors.Is(err, servers.ErrNotInstalled),
+		errors.Is(err, servers.ErrExistingInstall):
 		writeError(w, http.StatusConflict, err.Error())
 	default:
 		var mbe *http.MaxBytesError
@@ -240,6 +244,28 @@ func (a *API) reloadTemplates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"templates": len(a.m.Templates().List())})
+}
+
+// ---- existing installs ----
+
+func (a *API) browse(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, servers.Browse(r.URL.Query().Get("path")))
+}
+
+func (a *API) detect(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	d, err := a.m.Detect(req.Path)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
 }
 
 // ---- servers ----

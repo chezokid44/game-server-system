@@ -394,7 +394,7 @@ function serversPage() {
           h("a", { href: "#/hosts" }, "Check the host settings"))));
       } else if (!servers.length) {
         block.append(h("div", { class: "card" }, h("div", { class: "empty" },
-          h("h3", null, "No servers yet"), h("p", null, "Create a game server from a template."),
+          h("h3", null, "No servers yet"), h("p", null, "Create a game server from a template, or add one that is already installed."),
           h("a", { class: "btn primary", href: "#/new?host=" + enc(host.id) }, "+ New server"))));
       } else {
         const rows = servers.map((s) => h("tr", null,
@@ -489,38 +489,108 @@ async function newServerPage(preHost) {
   }
   const hostSel = h("select", null, hosts.map((a) => h("option", { value: a.id }, a.name)));
   if (preHost && hosts.some((a) => a.id === preHost)) hostSel.value = preHost;
-  const tplBox = h("div", { class: "templates" });
+  const pickBox = h("div");
   const formBox = h("div");
   let templates = [];
-  let chosen = null;
+  let source = "new"; // "new": install a fresh copy; "existing": use a game already on the host
+
+  const sourceModes = [
+    { id: "new", title: "Install a new server", text: "Pick a game and the agent downloads and installs it." },
+    { id: "existing", title: "Use a game that is already installed", text: "Point the agent at the game's folder on the host. Nothing is downloaded or moved." },
+  ].map((m) => {
+    const radio = h("input", { type: "radio", name: "source", value: m.id, checked: m.id === source });
+    const label = h("label", { class: "mode" + (m.id === source ? " selected" : "") }, radio, h("div", null, h("strong", null, m.title), h("span", { class: "muted small" }, m.text)));
+    radio.addEventListener("change", () => {
+      source = m.id;
+      sourceModes.forEach((x) => x.classList.toggle("selected", x === label));
+      renderPicker();
+    });
+    return label;
+  });
 
   async function loadTemplates() {
-    clear(tplBox).append(h("div", { class: "muted" }, "Loading games…"));
+    clear(pickBox).append(h("div", { class: "muted" }, "Loading games…"));
     clear(formBox);
-    chosen = null;
-    try { templates = await agentApi(hostSel.value, "GET", "/templates"); } catch (e) { clear(tplBox).append(h("div", { class: "error-box" }, e.message)); return; }
-    clear(tplBox);
-    for (const t of templates) {
-      const b = h("button", { type: "button", class: "tpl", onclick: () => pick(t, b) },
-        h("strong", null, t.name), h("div", { class: "muted" }, t.description || t.id));
-      tplBox.append(b);
-    }
-    if (templates.length === 1) tplBox.firstChild.click();
+    try { templates = await agentApi(hostSel.value, "GET", "/templates"); } catch (e) { clear(pickBox).append(h("div", { class: "error-box" }, e.message)); return; }
+    renderPicker();
   }
 
-  function pick(t, btn) {
-    chosen = t;
-    tplBox.querySelectorAll(".tpl").forEach((b) => b.classList.remove("selected"));
-    btn.classList.add("selected");
+  function renderPicker() {
+    clear(formBox);
+    if (source === "existing") { existingPicker(); return; }
+    const tplBox = h("div", { class: "templates" });
+    const list = templates.filter((t) => t.id !== "custom");
+    for (const t of list) {
+      const b = h("button", { type: "button", class: "tpl", onclick: () => {
+        tplBox.querySelectorAll(".tpl").forEach((x) => x.classList.remove("selected"));
+        b.classList.add("selected");
+        showForm(t);
+      } }, h("strong", null, t.name), h("div", { class: "muted" }, t.description || t.id));
+      tplBox.append(b);
+    }
+    clear(pickBox).append(h("h2", null, "Choose a game"), tplBox);
+    if (list.length === 1) tplBox.firstChild.click();
+  }
+
+  function existingPicker() {
+    const path = h("input", { placeholder: "e.g. D:\\Games\\Valheim Server or /opt/minecraft", spellcheck: "false" });
     const err = h("div", { class: "error-box hidden" });
-    const name = h("input", { required: true, placeholder: "e.g. Survival", maxlength: "64" });
-    const settings = buildSettingsForm(t);
-    const ports = buildPortsForm(t);
+    const look = h("button", { class: "primary", type: "submit" }, "Look at folder");
+    const browse = h("button", { type: "button", onclick: async () => {
+      const p = await folderPicker(hostSel.value, path.value.trim());
+      if (p) { path.value = p; form.requestSubmit(); }
+    } }, "Browse…");
+    const form = h("form", { class: "card", onsubmit: async (e) => {
+      e.preventDefault();
+      err.classList.add("hidden");
+      clear(formBox);
+      look.disabled = true;
+      try {
+        const d = await agentApi(hostSel.value, "POST", "/detect", { path: path.value.trim() });
+        path.value = d.path;
+        const t = templates.find((x) => x.id === d.template);
+        if (!t) throw new Error(`This host has no ${d.template} template. Update the agent.`);
+        showForm(t, d);
+      } catch (ex) {
+        err.textContent = ex.status === 404 ? "This host's agent is too old to add existing games. Update it to v1.2 or later." : ex.message;
+        err.classList.remove("hidden");
+      }
+      look.disabled = false;
+    } }, h("div", { class: "card-body" }, err,
+      h("div", { class: "field" }, h("label", null, "Game folder on the host"),
+        h("div", { class: "row", style: "flex-wrap:nowrap" }, path, browse),
+        h("div", { class: "help" }, "The folder the game's server is installed in. The agent recognises Minecraft and OpenTTD servers and lists the programs it finds for any other game.")),
+      h("div", { class: "row" }, look)));
+    clear(pickBox).append(form);
+    path.focus();
+  }
+
+  // showForm shows the create form for template t. d is a detection result
+  // for an existing install.
+  function showForm(t, d) {
+    const existing = !!d;
+    const preset = existing ? d.settings || {} : {};
+    const err = h("div", { class: "error-box hidden" });
+    const name = h("input", { required: true, placeholder: "e.g. Survival", maxlength: "64", value: existing ? d.name : "" });
+    const settings = buildSettingsForm(t, existing ? { ...defaultsOf(t), ...preset } : undefined);
+    const ports = buildPortsForm(t, existing && d.ports && Object.keys(d.ports).length ? d.ports : undefined);
     const autoStart = h("input", { type: "checkbox", id: "auto-start" });
     const restart = h("input", { type: "checkbox", id: "restart", checked: true });
     const install = h("input", { type: "checkbox", id: "install", checked: true });
-    const submit = h("button", { class: "primary", type: "submit" }, "Create server");
-    const reqs = (t.requires || []).map((r) => h("div", { class: "warn-box small" }, r.message));
+    const submit = h("button", { class: "primary", type: "submit" }, existing ? "Add server" : "Create server");
+    const reqs = (t.requires || []).filter((r) => !(existing && preset[r.setting] === r.equals)).map((r) => h("div", { class: "warn-box small" }, r.message));
+    const notes = existing ? (d.notes || []).map((n) => h("div", { class: "note small" }, n)) : [];
+    let programs = null;
+    if (existing && (d.programs || []).length > 1 && settings.fields.command) {
+      const sel = h("select", null, d.programs.map((p) => h("option", { value: p }, p)));
+      sel.addEventListener("change", () => {
+        const isJar = /\.jar$/i.test(sel.value);
+        setField(settings.fields.command, isJar ? "java" : sel.value);
+        if (settings.fields.args) setField(settings.fields.args, isJar ? `-jar ${/\s/.test(sel.value) ? `"${sel.value}"` : sel.value}` : "");
+      });
+      programs = h("div", { class: "field" }, h("label", null, "Programs found in the folder"), sel,
+        h("div", { class: "help" }, "Pick the server program to fill in \"Program to run\" below."));
+    }
     const form = h("form", {
       onsubmit: async (e) => {
         e.preventDefault();
@@ -532,11 +602,13 @@ async function newServerPage(preHost) {
         }
         submit.disabled = true;
         try {
-          const s = await agentApi(hostSel.value, "POST", "/servers", {
+          const req = {
             name: name.value.trim(), template: t.id, settings: set, ports: ports.get(),
-            auto_start: autoStart.checked, restart_on_crash: restart.checked, install: install.checked,
-          });
-          toast(`Created ${s.name}`);
+            auto_start: autoStart.checked, restart_on_crash: restart.checked, install: !existing && install.checked,
+          };
+          if (existing) req.install_dir = d.path;
+          const s = await agentApi(hostSel.value, "POST", "/servers", req);
+          toast(existing ? `Added ${s.name}` : `Created ${s.name}`);
           location.hash = `#/server/${enc(hostSel.value)}/${enc(s.id)}/console`;
         } catch (ex) {
           err.textContent = ex.message;
@@ -546,28 +618,80 @@ async function newServerPage(preHost) {
         }
       },
     },
-    h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", { style: "margin:0" }, t.name),
+    h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", { style: "margin:0" }, existing ? d.game || t.name : t.name),
+      existing ? h("span", { class: "muted small mono" }, d.path) : null,
       t.website ? h("a", { href: t.website, target: "_blank", rel: "noopener noreferrer", class: "small" }, "Website") : null),
-    h("div", { class: "card-body" }, err, reqs.length ? h("div", { class: "stack", style: "margin-bottom:14px" }, reqs) : null,
+    h("div", { class: "card-body" }, err,
+      notes.length || reqs.length ? h("div", { class: "stack", style: "margin-bottom:14px" }, notes, reqs) : null,
       h("div", { class: "field" }, h("label", null, "Server name"), name),
+      programs,
       h("h3", null, "Settings"), settings.el,
-      (t.ports || []).length ? [h("h3", null, "Ports"), h("p", { class: "muted small" }, "Leave empty to pick a free port automatically."), ports.el] : null,
+      (t.ports || []).length ? [h("h3", null, "Ports"), h("p", { class: "muted small" }, existing ? "Use the ports the game is set up for. Empty picks a free port." : "Leave empty to pick a free port automatically."), ports.el] : null,
       h("h3", null, "Options"),
-      h("div", { class: "check" }, install, h("label", { for: "install" }, "Download and install now")),
+      existing ? null : h("div", { class: "check" }, install, h("label", { for: "install" }, "Download and install now")),
       h("div", { class: "check" }, autoStart, h("label", { for: "auto-start" }, "Start when the agent starts")),
       h("div", { class: "check" }, restart, h("label", { for: "restart" }, "Restart if it crashes")),
       h("div", { class: "row" }, submit))));
     clear(formBox).append(form);
-    name.focus();
+    if (existing) form.scrollIntoView({ block: "start", behavior: "smooth" });
+    name.focus({ preventScroll: existing });
   }
 
   hostSel.addEventListener("change", loadTemplates);
-  clear(body).append(
+  append(clear(body), [
     hosts.length > 1 ? h("div", { class: "card" }, h("div", { class: "card-body" },
       h("div", { class: "field", style: "margin:0;max-width:360px" }, h("label", null, "Host"), hostSel))) : null,
-    h("div", null, h("h2", null, "Choose a game"), tplBox),
-    formBox);
+    h("div", { class: "modes", role: "radiogroup" }, sourceModes),
+    pickBox,
+    formBox]);
   loadTemplates();
+}
+
+function defaultsOf(t) {
+  const out = {};
+  for (const s of t.settings || []) out[s.key] = s.default ?? "";
+  return out;
+}
+
+function setField(f, v) {
+  const input = f.el.querySelector("input, select");
+  if (input) input.value = v;
+}
+
+// folderPicker lets the admin click through the host's folders. It resolves
+// to the chosen path, or null.
+function folderPicker(host, start) {
+  return modal((box, close) => {
+    box.style.maxWidth = "560px";
+    const pathLabel = h("div", { class: "mono small", style: "word-break:break-all" });
+    const list = h("div", { class: "folder-list" });
+    const err = h("div", { class: "error-box hidden" });
+    const choose = h("button", { class: "primary", disabled: true }, "Use this folder");
+    let current = "";
+    async function go(p) {
+      err.classList.add("hidden");
+      clear(list).append(h("div", { class: "muted small" }, "Loading…"));
+      let r;
+      try { r = await agentApi(host, "GET", "/browse?path=" + enc(p || "")); } catch (e) {
+        clear(list); err.textContent = e.message; err.classList.remove("hidden"); return;
+      }
+      current = r.path || "";
+      pathLabel.textContent = current || "This computer";
+      choose.disabled = !current;
+      clear(list);
+      if (current) list.append(h("button", { type: "button", class: "folder", onclick: () => go(r.parent || "") }, "↑ Up"));
+      for (const d of r.dirs) list.append(h("button", { type: "button", class: "folder", onclick: () => go(d.path) }, "📁 " + d.name));
+      if (r.error) { err.textContent = r.error; err.classList.remove("hidden"); }
+      else if (!r.dirs.length) list.append(h("div", { class: "muted small", style: "padding:8px" }, "No folders here."));
+    }
+    choose.addEventListener("click", () => close(current));
+    append(box, [
+      h("h2", null, "Choose the game folder"),
+      pathLabel, err, list,
+      h("div", { class: "row" }, h("button", { onclick: () => close(null) }, "Cancel"), choose),
+    ]);
+    go(start);
+  });
 }
 
 // ---------- server page ----------
@@ -634,7 +758,7 @@ function serverPage(host, id, tab) {
     if (st === "running" || st === "starting" || st === "stopping") {
       actions.append(b("Kill", () => act("kill", "Kill", "The game server is stopped immediately without saving. Use Stop for a clean shutdown."), "danger"));
     }
-    if (st === "stopped" || st === "crashed") {
+    if ((st === "stopped" || st === "crashed") && !ctx.status.install_dir) {
       actions.append(b(ctx.status.installed ? "Reinstall" : "Install", () => act("install", ctx.status.installed ? "Reinstall" : "Install",
         ctx.status.installed ? "Downloads the game files again (updating to the configured version). Saves and settings are kept." : null)));
     }
@@ -731,7 +855,14 @@ function consoleTab(el, ctx) {
 function savesTab(el, ctx) {
   const t = ctx.template || {};
   const sv = t.saves || {};
-  const exts = sv.file_extensions || [];
+  const exts = [...(sv.file_extensions || [])];
+  if (sv.file_extensions_setting) {
+    for (let e of String((ctx.status.settings || {})[sv.file_extensions_setting] || "").split(/[\s,;]+/)) {
+      e = e.trim().toLowerCase();
+      if (!e || e === "." || e === ".zip") continue;
+      exts.push(e.startsWith(".") ? e : "." + e);
+    }
+  }
   const accept = [".zip", ...exts].join(",");
   const listBox = h("div", { class: "card table-wrap" }, h("div", { class: "empty" }, "Loading…"));
   const nameIn = h("input", { placeholder: "Optional name, e.g. Before the update", maxlength: "200" });
@@ -855,7 +986,9 @@ function settingsTab(el, ctx) {
   const delBtn = h("button", { class: "danger", onclick: del }, "Delete server");
   append(el, [
     h("form", { class: "card", onsubmit: submit }, h("div", { class: "card-body" }, err,
-      h("p", { class: "note" }, "Changes apply the next time the server starts. After changing a version setting, reinstall the server."),
+      h("p", { class: "note" }, s.install_dir
+        ? ["Changes apply the next time the server starts. This server runs the game installed in ", h("code", null, s.install_dir), "; update the game there yourself."]
+        : "Changes apply the next time the server starts. After changing a version setting, reinstall the server."),
       h("div", { class: "field", style: "max-width:420px" }, h("label", null, "Server name"), name),
       settings ? [h("h3", null, "Settings"), settings.el] : h("div", { class: "error-box" }, "This server's template is missing on the host."),
       ports && (t.ports || []).length ? [h("h3", null, "Ports"), ports.el] : null,
@@ -865,7 +998,9 @@ function settingsTab(el, ctx) {
       h("div", { class: "row" }, save))),
     h("div", { class: "card" }, h("div", { class: "card-body" },
       h("h2", null, "Delete server"),
-      h("p", { class: "muted" }, "Deletes the server with its game files, saves and backups. Download any saves you want to keep first. The server must be stopped."),
+      h("p", { class: "muted" }, s.install_dir
+        ? ["Removes the server from the agent with its stored saves and backups. The game folder ", h("code", null, s.install_dir), " and everything in it stays as it is. The server must be stopped."]
+        : "Deletes the server with its game files, saves and backups. Download any saves you want to keep first. The server must be stopped."),
       delBtn)),
   ]);
 
@@ -904,7 +1039,10 @@ function settingsTab(el, ctx) {
     save.disabled = false;
   }
   async function del() {
-    if (!(await confirmBox(`Delete ${ctx.status.name}?`, "The server, its game files, saves and backups are deleted permanently.", "Delete server", true))) return;
+    const what = ctx.status.install_dir
+      ? `The server and its stored saves and backups are deleted. The game folder ${ctx.status.install_dir} is not touched.`
+      : "The server, its game files, saves and backups are deleted permanently.";
+    if (!(await confirmBox(`Delete ${ctx.status.name}?`, what, "Delete server", true))) return;
     try {
       await agentApi(ctx.host, "DELETE", `/servers/${enc(ctx.id)}`);
       toast(`Deleted ${ctx.status.name}`);
@@ -985,7 +1123,8 @@ function detailsTab(el, ctx) {
         row("ID", h("code", null, s.id)),
         row("Game", s.template_name || s.template),
         row("Template", h("code", null, s.template)),
-        row("Installed", s.installed ? fmtTime(s.installed_at) || "Yes" : "No"),
+        row("Game folder", s.install_dir ? h("code", null, s.install_dir) : null),
+        row(s.install_dir ? "Added" : "Installed", s.installed ? fmtTime(s.installed_at) || "Yes" : "No"),
         row("Created", fmtTime(s.created_at)),
         row("Auto start", s.auto_start ? "On" : "Off"),
         row("Restart on crash", s.restart_on_crash ? "On" : "Off")))),

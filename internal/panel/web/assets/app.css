@@ -228,3 +228,7 @@ td.actions > * + * { margin-left: 6px; }
 .connect-group p { margin: 0 0 8px; }
 .players-count { font-size: 22px; font-weight: 600; margin-bottom: 8px; }
 .player-list { margin: 0 0 8px; padding-left: 18px; columns: 2; }
+.folder-list { max-height: 340px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; margin: 10px 0 16px; }
+.folder-list .folder { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: none; padding: 8px 12px; white-space: normal; word-break: break-all; }
+.folder-list .folder:last-child { border-bottom: 0; }
+.folder-list .folder:hover { background: var(--surface-2); }

@@ -49,6 +49,31 @@ Also `crashed` (exited on its own; the agent restarts it up to 3 times in 10 min
 | `GET /api/v1/templates/{id}` | One template. |
 | `POST /api/v1/templates/reload` | Re-read custom templates from the `templates` folder. |
 
+### Games that are already installed
+
+A server can run a game that is already installed on the host instead of installing a new copy. Find the folder, ask the agent what it is, then create the server with `install_dir`.
+
+| Method and path | Description |
+|---|---|
+| `GET /api/v1/browse?path=DIR` | Sub-folders of `DIR`: `{"path", "parent", "dirs": [{"name", "path"}], "error"}`. Without `path` it lists the home folder and the drives (Windows) or `/`. Hidden folders are left out. |
+| `POST /api/v1/detect` | Body `{"path": "D:\\Games\\Valheim"}`. Returns a suggestion: `template`, `game`, `name`, `settings`, `ports`, `programs` (possible server programs, best first, for the `custom` template) and `notes` to show the admin. 400 if the folder does not exist, is not a full path, is a whole drive or is inside the agent's data folder. |
+
+Detection recognises Minecraft Java servers (vanilla, Paper, Spigot, Fabric: reads `server.properties` and `eula.txt`; Forge and NeoForge `run.sh`/`run.bat` servers become `custom`) and OpenTTD (reads `openttd.cfg`). Anything else gets the built-in `custom` template with the most likely program filled in.
+
+Then `POST /api/v1/servers` with the suggestion and `"install_dir"`:
+
+```json
+{
+  "name": "Valheim",
+  "template": "custom",
+  "install_dir": "D:\\Games\\Valheim",
+  "settings": {"command": "valheim_server.exe", "args": "-nographics -batchmode -port {{.Ports.game}} -name \"My server\" -world Dedicated -password secret", "save_dir": "saves"},
+  "ports": {"game": 2456}
+}
+```
+
+Such a server starts out `stopped` (no install needed) and its status has `install_dir`. The agent runs the game in that folder and writes config files and restored saves there, so the account the agent runs as needs write access to it. `POST .../install` returns 409 for these servers: update the game where it is installed. Deleting the server removes only the agent's record, saves and backups; the game folder is never deleted or moved.
+
 ### Servers
 
 | Method and path | Description |
@@ -57,7 +82,7 @@ Also `crashed` (exited on its own; the agent restarts it up to 3 times in 10 min
 | `POST /api/v1/servers` | Create a server. Body below. Returns 201 and the status. |
 | `GET /api/v1/servers/{id}` | Status of one server. |
 | `PATCH /api/v1/servers/{id}` | Change `name`, `settings`, `ports`, `auto_start`, `restart_on_crash`. A setting set to `null` goes back to the template default. Changes apply on the next start; reinstall after changing a version setting. |
-| `DELETE /api/v1/servers/{id}` | Delete a stopped server and all its files and saves. |
+| `DELETE /api/v1/servers/{id}` | Delete a stopped server and all its files and saves. For a server added from an existing install, the game folder is left alone. |
 | `POST /api/v1/servers/{id}/install` | Install, or update/repair an existing install. Runs in the background (state `installing`). |
 | `POST /api/v1/servers/{id}/cancel` | Cancel a running install. |
 | `POST /api/v1/servers/{id}/start` | Start. |
@@ -95,7 +120,7 @@ Create body:
 }
 ```
 
-All fields except `name` and `template` are optional. Ports you leave out are picked from the template default, skipping ports used by other servers or other programs. Setting values are always strings.
+All fields except `name` and `template` are optional. Add `"install_dir"` to use a game that is already installed (see above); `install` is then ignored. Ports you leave out are picked from the template default, skipping ports used by other servers or other programs. Setting values are always strings.
 
 ### Saves
 

@@ -27,6 +27,7 @@ A self-hosted manager for running multiple dedicated game servers from one machi
 `gsagent` is a single program with no dependencies. It runs on Windows and Linux (x64 and ARM64) and:
 
 - installs game servers from **templates**, downloading what each game needs (for Minecraft that includes the right Java version)
+- or **adopts a game that is already installed**: point it at the folder and it recognises Minecraft and OpenTTD, or runs any other server program you pick, without moving or downloading anything (`gsagent detect FOLDER` shows what it finds)
 - starts, stops, restarts and kills servers, waiting for a clean shutdown before forcing one
 - watches each server: state, uptime, memory, exit codes, and restarts crashed servers (up to 3 times in 10 minutes)
 - keeps console logs, lets you send console commands, and streams output live
@@ -36,7 +37,7 @@ A self-hosted manager for running multiple dedicated game servers from one machi
 - serves the **web panel** for admins (see below)
 - makes servers reachable from outside without open ports, over **Tailscale**, **NetBird** or its own **VPS relay** (see below)
 
-Built-in games: **Minecraft: Java Edition** (vanilla) and **OpenTTD**. Others can be added with a JSON template, including any Steam dedicated server through SteamCMD. See [docs/TEMPLATES.md](docs/TEMPLATES.md).
+Built-in games: **Minecraft: Java Edition** (vanilla) and **OpenTTD**, plus **Other game (existing install)** for any dedicated server already on the machine. Others can be added with a JSON template, including any Steam dedicated server through SteamCMD. See [docs/TEMPLATES.md](docs/TEMPLATES.md).
 
 ### Install
 

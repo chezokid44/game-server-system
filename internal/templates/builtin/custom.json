@@ -1,0 +1,21 @@
+{
+  "id": "custom",
+  "name": "Other game (existing install)",
+  "description": "Any dedicated server that is already installed on this machine. Point the agent at its folder and tell it which program to run. The agent does not download or change the game's files.",
+  "settings": [
+    {"key": "command", "label": "Program to run", "description": "The server program, relative to the game folder (e.g. bin/server.exe or start.sh) or a full path. A name on PATH such as java also works.", "default": ""},
+    {"key": "args", "label": "Arguments", "description": "Command-line arguments, separated by spaces. Put quotes around an argument that has spaces. {{.Ports.game}} is replaced with the game port.", "default": ""},
+    {"key": "stop_command", "label": "Stop command", "description": "Console command that shuts the server down cleanly, such as stop, quit or exit. Leave empty to send Ctrl+C instead.", "default": ""},
+    {"key": "save_dir", "label": "Save folder", "description": "Folder with the game's save data, relative to the game folder (e.g. saves or world). Needed for backups and save uploads.", "default": ""},
+    {"key": "save_extensions", "label": "Save file types", "description": "File extensions that can be uploaded as single save files, separated by spaces (e.g. .sav .dat). Zips always work.", "default": ""}
+  ],
+  "ports": [
+    {"name": "game", "default": 27015, "protocol": "both", "description": "The port players connect to. Set it to the port the game is configured to use."}
+  ],
+  "start": {
+    "command": "{{.Settings.command}}",
+    "args_line": "{{.Settings.args}}"
+  },
+  "stop": {"command": "{{.Settings.stop_command}}", "timeout_seconds": 60},
+  "saves": {"dir": "{{.Settings.save_dir}}", "file_extensions_setting": "save_extensions"}
+}
