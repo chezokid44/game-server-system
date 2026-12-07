@@ -127,6 +127,10 @@ type Status struct {
 	LastExitCode   *int       `json:"last_exit_code,omitempty"`
 	LastError      string     `json:"last_error,omitempty"`
 	RecentRestarts int        `json:"recent_restarts"`
+	// SecretsSet lists the password settings that have a value. Their
+	// values are left out of Settings (shown as ""); read one with
+	// Server.SecretSetting (GET /api/v1/servers/{id}/secrets/{key}).
+	SecretsSet []string `json:"secrets_set,omitempty"`
 	// Players is set while the server is running.
 	Players   *Players  `json:"players,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -168,7 +172,8 @@ func (s *Server) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(filepath.Join(s.dir, "server.json"), data)
+	// server.json holds the admin secret and password settings.
+	return writePrivateFile(filepath.Join(s.dir, "server.json"), data)
 }
 
 func (s *Server) setVar(k, v string) {
@@ -208,6 +213,15 @@ func (s *Server) Status() Status {
 	}
 	if t, ok := s.m.reg.Get(s.cfg.Template); ok {
 		st.TemplateName = t.Name
+		for _, def := range t.Settings {
+			if !def.IsSecret() {
+				continue
+			}
+			if st.Settings[def.Key] != "" {
+				st.SecretsSet = append(st.SecretsSet, def.Key)
+			}
+			st.Settings[def.Key] = ""
+		}
 		for _, p := range t.Ports {
 			proto := p.Protocol
 			if proto == "" {
@@ -225,6 +239,29 @@ func (s *Server) Status() Status {
 		st.MemoryBytes = processMemory(st.PID)
 	}
 	return st
+}
+
+// ErrNotSecret is returned when SecretSetting is asked for a setting that is
+// not a password setting.
+var ErrNotSecret = errors.New("not a password setting")
+
+// SecretSetting returns the value of a password setting. Status leaves these
+// values out so they only travel when an admin asks to see one.
+func (s *Server) SecretSetting(key string) (string, error) {
+	t, err := s.template()
+	if err != nil {
+		return "", err
+	}
+	def, ok := t.Setting(key)
+	if !ok {
+		return "", ErrNotFound
+	}
+	if !def.IsSecret() {
+		return "", ErrNotSecret
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.settings[key], nil
 }
 
 func copyMap[V any](m map[string]V) map[string]V {
@@ -372,7 +409,7 @@ func (s *Server) applyFiles(t *templates.Template, rc renderContext) error {
 			if err != nil {
 				return err
 			}
-			if err := writeFileAtomic(target, []byte(content)); err != nil {
+			if err := writeConfig(target, []byte(content), f.Private); err != nil {
 				return err
 			}
 		case "properties", "ini":
@@ -388,7 +425,7 @@ func (s *Server) applyFiles(t *templates.Template, rc renderContext) error {
 			if f.Format == "ini" {
 				merge = mergeINI
 			}
-			if err := merge(target, values); err != nil {
+			if err := merge(target, values, f.Private); err != nil {
 				return err
 			}
 		}

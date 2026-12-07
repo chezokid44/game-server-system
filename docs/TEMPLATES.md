@@ -33,7 +33,8 @@ Example: `"{{if eq .OS \"windows\"}}win64{{else}}linux{{end}}"`.
   "settings": [                   // shown to admins; values are strings
     {"key": "max_players", "label": "Max players", "type": "int", "default": "16"},
     {"key": "mode", "type": "select", "options": ["a", "b"], "default": "a"},
-    {"key": "pvp", "type": "bool", "default": "true"}
+    {"key": "pvp", "type": "bool", "default": "true"},
+    {"key": "join_password", "label": "Join password", "type": "password"}  // masked, see below
   ],
   "ports": [                      // allocated per server, avoiding clashes
     {"name": "game", "default": 2456, "protocol": "udp"},  // tcp, udp or both
@@ -74,6 +75,8 @@ Example: `"{{if eq .OS \"windows\"}}win64{{else}}linux{{end}}"`.
 A `start.command` without a slash is looked for in the server folder first, then on `PATH`.
 
 If `stop.command` is empty (after rendering) the agent sends SIGTERM on Linux and ends the process on Windows.
+
+Settings of type `password` hold secrets such as a join password. The panel shows them masked with a **View** button, the server status leaves their values out (it lists which ones are set in `secrets_set`), `gsagent detect` prints them as hidden, and the value is only handed out by `GET /api/v1/servers/{id}/secrets/{key}`. Put such a value in a config file marked `"private": true` (see below), so only the agent's user can read it. Values cannot contain line breaks.
 
 Console commands (and the stop command) go to the server's stdin unless `console` says otherwise. `"type": "openttd-admin"` sends them over OpenTTD's admin port instead, logging in with `{{.Secret}}`, a random password the agent keeps per server. OpenTTD needs this on Windows, where its dedicated server does not read stdin.
 
@@ -118,6 +121,8 @@ Every step can have `"os": "linux"` or `"os": "windows"` to run on one OS only, 
 | `properties` | `values` | Sets `key=value` lines in a Java-style properties file and keeps every other line. |
 | `ini` | `values` with `section.key` names | Sets keys in an INI file, adding sections as needed, and keeps everything else. |
 
+Add `"private": true` to a file that holds a password: it is written readable by the agent's user only (mode 0600 on Linux and macOS; on Windows the folder's permissions apply). The agent's own `server.json` for each server is always private.
+
 ## Example: a SteamCMD game
 
 An untested sketch for a Valheim dedicated server:
@@ -128,7 +133,7 @@ An untested sketch for a Valheim dedicated server:
   "name": "Valheim",
   "settings": [
     {"key": "world", "default": "Dedicated"},
-    {"key": "password", "label": "Server password (5+ characters)", "default": "changeme"}
+    {"key": "password", "label": "Server password (5+ characters)", "type": "password", "default": "changeme"}
   ],
   "ports": [
     {"name": "game", "default": 2456, "protocol": "udp"},

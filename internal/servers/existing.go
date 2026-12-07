@@ -351,6 +351,13 @@ func detectOpenTTD(dir string, d *Detection) bool {
 	case "local", "invite-only", "public":
 		settings["game_type"] = v
 	}
+	// Keep the join password the server already has. OpenTTD 12 and later
+	// keep it in secrets.cfg; older versions in openttd.cfg.
+	if v := readINI(filepath.Join(dir, "secrets.cfg"))["network.server_password"]; v != "" {
+		settings["server_password"] = v
+	} else if v := cfg["network.server_password"]; v != "" {
+		settings["server_password"] = v
+	}
 	if p, err := strconv.Atoi(cfg["network.server_port"]); err == nil && p > 0 && p < 65536 {
 		ports["game"] = p
 	}

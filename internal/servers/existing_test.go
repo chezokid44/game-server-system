@@ -63,6 +63,7 @@ func TestDetect(t *testing.T) {
 	ttd := t.TempDir()
 	writeFile(t, filepath.Join(ttd, exeName("openttd")), "bin", 0o755)
 	writeFile(t, filepath.Join(ttd, "openttd.cfg"), "[network]\nserver_name = Trains R Us\nserver_port = 4000\nserver_game_type = public\n", 0o644)
+	writeFile(t, filepath.Join(ttd, "secrets.cfg"), "[network]\nserver_password = choo choo\nadmin_password = x\n", 0o600)
 	if d, err = m.Detect(ttd); err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +71,8 @@ func TestDetect(t *testing.T) {
 		if d.Template != "custom" {
 			t.Fatalf("openttd on unsupported platform: %+v", d)
 		}
-	} else if d.Template != "openttd" || d.Settings["program_dir"] != "." || d.Name != "Trains R Us" || d.Ports["game"] != 4000 || d.Settings["game_type"] != "public" {
+	} else if d.Template != "openttd" || d.Settings["program_dir"] != "." || d.Name != "Trains R Us" || d.Ports["game"] != 4000 || d.Settings["game_type"] != "public" ||
+		d.Settings["server_password"] != "choo choo" {
 		t.Fatalf("openttd detection: %+v", d)
 	}
 

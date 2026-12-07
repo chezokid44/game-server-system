@@ -52,6 +52,7 @@ func New(m *servers.Manager, cfg *config.Store, netsvc *network.Service, version
 	auth("GET /api/v1/servers/{id}", a.getServer)
 	auth("PATCH /api/v1/servers/{id}", a.updateServer)
 	auth("DELETE /api/v1/servers/{id}", a.deleteServer)
+	auth("GET /api/v1/servers/{id}/secrets/{key}", a.getSecret)
 	auth("POST /api/v1/servers/{id}/install", a.action(func(s *servers.Server) error { return s.Install() }))
 	auth("POST /api/v1/servers/{id}/cancel", a.action(func(s *servers.Server) error { return s.Cancel() }))
 	auth("POST /api/v1/servers/{id}/start", a.action(func(s *servers.Server) error { return s.Start() }))
@@ -324,6 +325,22 @@ func (a *API) updateServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, a.status(r, s))
+}
+
+// getSecret returns one password setting, which server status leaves out.
+func (a *API) getSecret(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.server(w, r)
+	if !ok {
+		return
+	}
+	key := r.PathValue("key")
+	v, err := s.SecretSetting(key)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]string{"key": key, "value": v})
 }
 
 func (a *API) deleteServer(w http.ResponseWriter, r *http.Request) {

@@ -9,6 +9,7 @@
     {"key": "opengfx_version", "label": "OpenGFX version", "default": "7.1"},
     {"key": "server_name", "label": "Server name", "default": "OpenTTD server"},
     {"key": "game_type", "label": "Visibility", "description": "local: not listed anywhere (players join by address, e.g. over your private network). invite-only: joinable with an invite code. public: listed in the in-game server list.", "type": "select", "options": ["local", "invite-only", "public"], "default": "local"},
+    {"key": "server_password", "label": "Join password", "type": "password", "description": "Players must enter it to join, also when they use an invite code (the code alone lets anyone who has it in). Empty means no password.", "default": ""},
     {"key": "program_dir", "label": "Program folder", "description": "Folder holding the openttd program, relative to the server folder. Leave as game for servers the agent installed; an existing install found in the folder itself uses \".\".", "default": "game"},
     {"key": "load_save", "label": "Savegame to load", "description": "Path of a .sav file relative to the server folder, e.g. save/mygame.sav. Set automatically when you restore an uploaded .sav. Empty starts a new game.", "default": ""}
   ],
@@ -32,8 +33,9 @@
       "network.admin_password": "{{.Secret}}",
       "gui.autosave_on_exit": "true"
     }},
-    {"path": "secrets.cfg", "format": "ini", "values": {
-      "network.admin_password": "{{.Secret}}"
+    {"path": "secrets.cfg", "format": "ini", "private": true, "values": {
+      "network.admin_password": "{{.Secret}}",
+      "network.server_password": "{{.Settings.server_password}}"
     }},
     {"path": "private.cfg", "format": "ini", "values": {
       "network.server_name": "{{.Settings.server_name}}"

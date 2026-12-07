@@ -58,7 +58,7 @@ A server can run a game that is already installed on the host instead of install
 | `GET /api/v1/browse?path=DIR` | Sub-folders of `DIR`: `{"path", "parent", "dirs": [{"name", "path"}], "error"}`. Without `path` it lists the home folder and the drives (Windows) or `/`. Hidden folders are left out. |
 | `POST /api/v1/detect` | Body `{"path": "D:\\Games\\Valheim"}`. Returns a suggestion: `template`, `game`, `name`, `settings`, `ports`, `programs` (possible server programs, best first, for the `custom` template) and `notes` to show the admin. 400 if the folder does not exist, is not a full path, is a whole drive or is inside the agent's data folder. |
 
-Detection recognises Minecraft Java servers (vanilla, Paper, Spigot, Fabric: reads `server.properties` and `eula.txt`; Forge and NeoForge `run.sh`/`run.bat` servers become `custom`) and OpenTTD (reads `openttd.cfg`). Anything else gets the built-in `custom` template with the most likely program filled in.
+Detection recognises Minecraft Java servers (vanilla, Paper, Spigot, Fabric: reads `server.properties` and `eula.txt`; Forge and NeoForge `run.sh`/`run.bat` servers become `custom`) and OpenTTD (reads `openttd.cfg`, and the join password from `secrets.cfg`). Anything else gets the built-in `custom` template with the most likely program filled in.
 
 Then `POST /api/v1/servers` with the suggestion and `"install_dir"`:
 
@@ -82,6 +82,7 @@ Such a server starts out `stopped` (no install needed) and its status has `insta
 | `POST /api/v1/servers` | Create a server. Body below. Returns 201 and the status. |
 | `GET /api/v1/servers/{id}` | Status of one server. |
 | `PATCH /api/v1/servers/{id}` | Change `name`, `settings`, `ports`, `auto_start`, `restart_on_crash`. A setting set to `null` goes back to the template default. Changes apply on the next start; reinstall after changing a version setting. |
+| `GET /api/v1/servers/{id}/secrets/{key}` | The value of a `password` setting (such as OpenTTD's join password): `{"key": "server_password", "value": "..."}`. Server status shows these settings as `""` and lists the ones that have a value in `secrets_set`. 400 for a setting that is not a password, 404 for an unknown one. To change one, `PATCH` it like any setting; `""` removes it. |
 | `DELETE /api/v1/servers/{id}` | Delete a stopped server and all its files and saves. For a server added from an existing install, the game folder is left alone. |
 | `POST /api/v1/servers/{id}/install` | Install, or update/repair an existing install. Runs in the background (state `installing`). |
 | `POST /api/v1/servers/{id}/cancel` | Cancel a running install. |

@@ -9,7 +9,7 @@ import (
 
 // mergeProperties sets key=value pairs in a Java-style .properties file,
 // keeping every other line (and comments) as they are.
-func mergeProperties(path string, values map[string]string) error {
+func mergeProperties(path string, values map[string]string, private bool) error {
 	var lines []string
 	if data, err := os.ReadFile(path); err == nil {
 		lines = splitLines(string(data))
@@ -37,7 +37,7 @@ func mergeProperties(path string, values map[string]string) error {
 			lines = append(lines, k+"="+escapeProperty(values[k]))
 		}
 	}
-	return writeFileAtomic(path, []byte(strings.Join(lines, "\n")+"\n"))
+	return writeConfig(path, []byte(strings.Join(lines, "\n")+"\n"), private)
 }
 
 func escapeProperty(v string) string {
@@ -47,7 +47,7 @@ func escapeProperty(v string) string {
 
 // mergeINI sets "section.key" values in an INI file, adding sections and keys
 // as needed and keeping everything else.
-func mergeINI(path string, values map[string]string) error {
+func mergeINI(path string, values map[string]string, private bool) error {
 	var lines []string
 	if data, err := os.ReadFile(path); err == nil {
 		lines = splitLines(string(data))
@@ -133,7 +133,7 @@ func mergeINI(path string, values map[string]string) error {
 	for len(lines) > 0 && lines[0] == "" {
 		lines = lines[1:]
 	}
-	return writeFileAtomic(path, []byte(strings.Join(lines, "\n")+"\n"))
+	return writeConfig(path, []byte(strings.Join(lines, "\n")+"\n"), private)
 }
 
 func splitLines(s string) []string {
@@ -156,9 +156,27 @@ func sortedKeys[V any](m map[string]V) []string {
 }
 
 func writeFileAtomic(path string, data []byte) error {
+	return writeFileAtomicMode(path, data, 0o644)
+}
+
+// writePrivateFile writes a file only the agent's user can read (on Windows
+// the mode has no effect and the folder's permissions apply).
+func writePrivateFile(path string, data []byte) error {
+	return writeFileAtomicMode(path, data, 0o600)
+}
+
+func writeFileAtomicMode(path string, data []byte, perm os.FileMode) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	_ = os.Remove(tmp) // WriteFile keeps the mode of a leftover file
+	if err := os.WriteFile(tmp, data, perm); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+func writeConfig(path string, data []byte, private bool) error {
+	if private {
+		return writePrivateFile(path, data)
+	}
+	return writeFileAtomic(path, data)
 }

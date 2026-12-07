@@ -143,7 +143,7 @@ func TestE2EMinecraft(t *testing.T) {
 
 func TestE2EOpenTTD(t *testing.T) {
 	m := e2eManager(t)
-	s, err := m.Create(CreateRequest{Name: "ttd", Template: "openttd", Install: true})
+	s, err := m.Create(CreateRequest{Name: "ttd", Template: "openttd", Install: true, Settings: map[string]string{"server_password": "e2e join pw"}})
 	if err != nil {
 		t.Fatal(err)
 	}

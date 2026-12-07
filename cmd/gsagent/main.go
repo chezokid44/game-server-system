@@ -542,8 +542,15 @@ func cmdDetect(args []string) error {
 	fmt.Fprintf(tw, "Folder\t%s\n", d.Path)
 	fmt.Fprintf(tw, "Game\t%s (template %s)\n", d.Game, d.Template)
 	fmt.Fprintf(tw, "Name\t%s\n", d.Name)
+	tpl, _ := reg.Get(d.Template)
 	for _, k := range sortedKeys(d.Settings) {
-		fmt.Fprintf(tw, "Setting %s\t%s\n", k, d.Settings[k])
+		v := d.Settings[k]
+		if tpl != nil {
+			if def, ok := tpl.Setting(k); ok && def.IsSecret() && v != "" {
+				v = "(set, hidden)"
+			}
+		}
+		fmt.Fprintf(tw, "Setting %s\t%s\n", k, v)
 	}
 	for _, k := range sortedKeys(d.Ports) {
 		fmt.Fprintf(tw, "Port %s\t%d\n", k, d.Ports[k])
