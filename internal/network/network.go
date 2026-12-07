@@ -33,6 +33,8 @@ type Service struct {
 
 	mu     sync.Mutex
 	client *relay.Client
+
+	hosts hostCache
 }
 
 // New creates the service. Call SetHandler and then Apply to start it.
@@ -214,33 +216,40 @@ func (s *Service) Status(ctx context.Context) Status {
 	if st.Host == "" {
 		return st
 	}
-	fwd := map[string]relay.ForwardStatus{}
-	for _, f := range st.Relay.Forwards {
-		fwd[fmt.Sprintf("%s/%d", f.Proto, f.Port)] = f
-	}
 	for _, srv := range s.mgr.List() {
-		ss := srv.Status()
-		for _, p := range ss.Ports {
-			if p.Private || p.Port <= 0 {
-				continue
-			}
-			a := Address{ServerID: ss.ID, ServerName: ss.Name, PortName: p.Name, Protocol: p.Protocol,
-				Address: net.JoinHostPort(st.Host, strconv.Itoa(p.Port)), OK: true}
-			if n.Mode == config.NetworkRelay {
-				for _, proto := range protos(p.Protocol) {
-					f, ok := fwd[fmt.Sprintf("%s/%d", proto, p.Port)]
-					switch {
-					case !ok || f.Pending:
-						a.OK, a.Error = false, "waiting for the relay"
-					case !f.OK:
-						a.OK, a.Error = false, f.Error
-					}
-				}
-			}
-			st.Addresses = append(st.Addresses, a)
-		}
+		st.Addresses = append(st.Addresses, serverAddresses(n.Mode, st.Host, st.Relay.Forwards, srv.Status())...)
 	}
 	return st
+}
+
+// serverAddresses lists how players reach each player-facing port of one
+// server at host. In relay mode a port is only OK once the relay forwards it.
+func serverAddresses(mode, host string, forwards []relay.ForwardStatus, ss servers.Status) []Address {
+	fwd := map[string]relay.ForwardStatus{}
+	for _, f := range forwards {
+		fwd[fmt.Sprintf("%s/%d", f.Proto, f.Port)] = f
+	}
+	var out []Address
+	for _, p := range ss.Ports {
+		if p.Private || p.Port <= 0 {
+			continue
+		}
+		a := Address{ServerID: ss.ID, ServerName: ss.Name, PortName: p.Name, Protocol: p.Protocol,
+			Address: net.JoinHostPort(host, strconv.Itoa(p.Port)), OK: true}
+		if mode == config.NetworkRelay {
+			for _, proto := range protos(p.Protocol) {
+				f, ok := fwd[fmt.Sprintf("%s/%d", proto, p.Port)]
+				switch {
+				case !ok || f.Pending:
+					a.OK, a.Error = false, "waiting for the relay"
+				case !f.OK:
+					a.OK, a.Error = false, f.Error
+				}
+			}
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 func contains(list []string, v string) bool {
@@ -312,6 +321,7 @@ func (s *Service) Update(u Update) error {
 		return err
 	}
 	s.Apply()
+	s.invalidateHosts()
 	return nil
 }
 
@@ -319,10 +329,12 @@ func (s *Service) Update(u Update) error {
 func (s *Service) Up(ctx context.Context, provider string, o privnet.UpOptions) (privnet.UpResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
+	defer s.invalidateHosts()
 	return privnet.Up(ctx, provider, o)
 }
 
 // Down disconnects Tailscale or NetBird on this machine.
 func (s *Service) Down(ctx context.Context, provider string) error {
+	defer s.invalidateHosts()
 	return privnet.Down(ctx, provider)
 }

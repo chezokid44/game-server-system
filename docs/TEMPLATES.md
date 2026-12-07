@@ -55,6 +55,7 @@ Example: `"{{if eq .OS \"windows\"}}win64{{else}}linux{{end}}"`.
   "stop": {"command": "quit", "timeout_seconds": 30},   // console command; killed after the timeout
   "console": {"type": "openttd-admin", "port": "admin", "os": "windows"},  // optional, see below
   "ready_pattern": "Server started",                    // regex on console output; optional
+  "query": {"type": "a2s", "port": "game"},             // optional: how to count players, see below
 
   "saves": {
     "dir": "saves",                    // folder backed up and replaced on restore
@@ -71,6 +72,18 @@ Example: `"{{if eq .OS \"windows\"}}win64{{else}}linux{{end}}"`.
 If `stop.command` is empty the agent sends SIGTERM on Linux and ends the process on Windows.
 
 Console commands (and the stop command) go to the server's stdin unless `console` says otherwise. `"type": "openttd-admin"` sends them over OpenTTD's admin port instead, logging in with `{{.Secret}}`, a random password the agent keeps per server. OpenTTD needs this on Windows, where its dedicated server does not read stdin.
+
+## Player counts
+
+`query` tells the agent how to ask a running server how many players are online. The panel shows the count on the server list and the player names on the server's Details tab. The agent connects to the named port on `127.0.0.1`.
+
+| Type | Games | How |
+|---|---|---|
+| `minecraft` | Minecraft Java (vanilla, Paper, Fabric, Forge...) | Server list ping on the game port. Gives online, max and up to 12 names. |
+| `openttd-admin` | OpenTTD | Runs `clients` over the admin port with `{{.Secret}}` as password, so the template must set `network.admin_password` to `{{.Secret}}`. |
+| `a2s` | Steam/Source query: Valheim, Rust, ARK, CS2, Garry's Mod, Project Zomboid, 7 Days to Die and many more | A2S_INFO over UDP, plus A2S_PLAYER for names when the game answers it. Point `port` at the game's query port (often the game port, or the game port + 1 for Valheim). |
+
+Without `query` (or with `"type": "none"`) the player count shows as unknown.
 
 ## Install steps
 
@@ -107,7 +120,10 @@ An untested sketch for a Valheim dedicated server:
     {"key": "world", "default": "Dedicated"},
     {"key": "password", "label": "Server password (5+ characters)", "default": "changeme"}
   ],
-  "ports": [{"name": "game", "default": 2456, "protocol": "udp"}],
+  "ports": [
+    {"name": "game", "default": 2456, "protocol": "udp"},
+    {"name": "query", "default": 2457, "protocol": "udp", "description": "Steam query port (game port + 1)"}
+  ],
   "install": [{"type": "steamcmd", "app_id": "896660", "dest": "game"}],
   "start": {
     "command": "game/valheim_server{{if eq .OS \"windows\"}}.exe{{else}}.x86_64{{end}}",
@@ -116,8 +132,9 @@ An untested sketch for a Valheim dedicated server:
              "-savedir", "{{.ServerDir}}/saves"]
   },
   "ready_pattern": "Game server connected",
+  "query": {"type": "a2s", "port": "query"},
   "saves": {"dir": "saves"}
 }
 ```
 
-Valheim uses the port and the two above it, so leave a gap when you run more than one.
+Valheim uses the port and the two above it, so leave a gap when you run more than one. Valheim answers Steam queries on the game port + 1, so keep the `query` port one above `game`.

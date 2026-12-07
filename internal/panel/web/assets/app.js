@@ -318,6 +318,39 @@ function portsText(s) {
   return (s.ports || []).map((p) => `${p.port}/${p.protocol}`).join(", ");
 }
 
+// Players online as "3 / 10", or null when the server is not running.
+// Older agents send no players field.
+function playersText(s) {
+  const p = s.players;
+  if (!p) return null;
+  if (!p.supported) return "unknown";
+  if (p.online === null || p.online === undefined) return p.error ? "unknown" : "checking…";
+  return p.max ? `${p.online} / ${p.max}` : String(p.online);
+}
+
+function playersCell(s) {
+  const t = playersText(s);
+  if (t === null) return h("span", { class: "muted" }, "–");
+  const p = s.players;
+  const title = !p.supported ? "This game has no way to ask for its player count"
+    : p.error ? "Last check failed: " + p.error
+    : (p.names || []).join(", ");
+  return h("span", { class: t === "unknown" || t === "checking…" ? "muted" : "", title }, t);
+}
+
+// The address players should use first: the private network or VPS relay
+// when one is set up and working, otherwise the home network address.
+function primaryAddress(s) {
+  const list = (s.addresses || []).filter((a) => a.ok && a.address);
+  return list[0] || null;
+}
+
+function addressSummary(s) {
+  const a = primaryAddress(s);
+  if (a) return h("span", { class: "mono", title: a.label }, a.address);
+  return h("span", { class: "mono muted" }, portsText(s));
+}
+
 function serversPage() {
   const main = shell("servers",
     h("div", { class: "page-head" }, h("h1", null, "Servers"), h("div", { class: "spacer" }),
@@ -369,14 +402,15 @@ function serversPage() {
             h("a", { href: `#/server/${enc(host.id)}/${enc(s.id)}` }, s.name),
             h("div", { class: "muted" }, s.template_name || s.template)),
           h("td", null, stateBadge(s.state)),
-          h("td", { class: "mono hide-sm" }, portsText(s)),
+          h("td", { class: "hide-sm" }, addressSummary(s)),
+          h("td", null, playersCell(s)),
           h("td", { class: "hide-sm" }, fmtDuration(s.uptime_seconds)),
           h("td", { class: "hide-sm" }, fmtBytes(s.memory_bytes)),
           h("td", { class: "actions" }, serverActions(host.id, s, refresh),
             h("a", { class: "btn small", href: `#/server/${enc(host.id)}/${enc(s.id)}` }, "Open"))));
         block.append(h("div", { class: "card table-wrap" }, h("table", null,
           h("thead", null, h("tr", null, h("th", null, "Server"), h("th", null, "State"),
-            h("th", { class: "hide-sm" }, "Ports"), h("th", { class: "hide-sm" }, "Uptime"),
+            h("th", { class: "hide-sm" }, "Address"), h("th", null, "Players"), h("th", { class: "hide-sm" }, "Uptime"),
             h("th", { class: "hide-sm" }, "Memory"), h("th", null))),
           h("tbody", null, rows))));
       }
@@ -566,7 +600,11 @@ function serverPage(host, id, tab) {
       title.textContent = s.name;
       document.title = `${s.name} · Game Server Panel`;
       clear(badge).append(stateBadge(s.state));
-      clear(sub).append(s.template_name || s.template, s.ports && s.ports.length ? ` · port ${portsText(s)}` : "");
+      const addr = primaryAddress(s);
+      const pt = playersText(s);
+      append(clear(sub), [s.template_name || s.template,
+        addr ? [" · ", h("code", null, addr.address)] : (s.ports && s.ports.length ? ` · port ${portsText(s)}` : ""),
+        pt && pt !== "unknown" && pt !== "checking…" ? ` · ${pt} player${pt === "1" || pt.startsWith("1 /") ? "" : "s"} online` : ""]);
       if (changed) renderActions();
       ctx.listeners.forEach((f) => f(s, changed));
     } catch (e) {
@@ -879,16 +917,57 @@ function detailsTab(el, ctx) {
   const box = h("div");
   const connect = h("div");
   el.append(connect, box);
-  agentApi(ctx.host, "GET", "/network").then((n) => {
-    const mine = (n.addresses || []).filter((a) => a.server_id === ctx.id);
-    const how = { tailscale: "over Tailscale", netbird: "over NetBird", relay: "through the VPS relay" }[n.mode];
-    if (!how || !mine.length) return;
+  let legacy = null; // addresses from /network for agents older than v1.1
+  if (!ctx.status.addresses) {
+    agentApi(ctx.host, "GET", "/network").then((n) => {
+      const how = { tailscale: "Tailscale", netbird: "NetBird", relay: "VPS relay" }[n.mode];
+      if (!how) return;
+      legacy = (n.addresses || []).filter((a) => a.server_id === ctx.id).map((a) => ({ ...a, kind: n.mode, label: how }));
+      renderConnect(ctx.status);
+    }).catch(() => { /* no access */ });
+  }
+  const kindHelp = {
+    tailscale: "Players outside your home join your tailnet, then connect to:",
+    netbird: "Players outside your home join your NetBird network, then connect to:",
+    relay: "Players anywhere connect through your VPS relay. Your home IP stays hidden.",
+    lan: "Players on the same network as this machine connect directly:",
+  };
+  function renderConnect(s) {
+    if (connect.contains(document.activeElement)) return;
+    const list = s.addresses || legacy || [];
+    clear(connect);
+    if (!list.length) return;
+    const groups = [];
+    for (const a of list) {
+      let g = groups.find((x) => x.kind === a.kind);
+      if (!g) groups.push(g = { kind: a.kind, label: a.label || a.kind, items: [] });
+      g.items.push(a);
+    }
+    const local = groups.length === 1 && groups[0].kind === "lan";
     connect.append(h("div", { class: "card", style: "margin-bottom:16px" }, h("div", { class: "card-body" },
       h("h2", null, "How players connect"),
-      h("p", { class: "muted" }, `Players join ${how} at:`),
-      mine.map((a) => h("div", { class: "addr-row" }, addressCell(a), h("span", { class: "muted small" }, `${a.port_name} · ${a.protocol}`))),
-      h("p", { class: "muted small", style: "margin-bottom:0" }, h("a", { href: `#/network/${enc(ctx.host)}` }, "Network settings")))));
-  }).catch(() => { /* older agent or no access */ });
+      groups.map((g) => h("div", { class: "connect-group" },
+        h("h3", null, g.label),
+        h("p", { class: "muted small" }, kindHelp[g.kind] || ""),
+        g.items.map((a) => h("div", { class: "addr-row" },
+          a.address ? addressCell(a) : h("span", { class: "small", style: "color:var(--danger)" }, a.error || "not available"),
+          h("span", { class: "muted small" }, `${a.port_name} · ${a.protocol}`))))),
+      h("p", { class: "muted small", style: "margin-bottom:0" },
+        local ? "To let players outside your home join without opening ports, set up a private network or VPS relay on the " : "Change this on the ",
+        h("a", { href: `#/network/${enc(ctx.host)}` }, "Network page"), "."))));
+  }
+  function playersBlock(s) {
+    const p = s.players;
+    if (!p) return h("p", { class: "muted" }, s.addresses || s.players !== undefined ? "Shown while the server is running." : "This host's agent is too old to report players. Update it to v1.1 or later.");
+    if (!p.supported) return h("p", { class: "muted" }, "This game has no way for the agent to ask how many players are online.");
+    return [
+      h("div", { class: "players-count" }, playersText(s), p.online !== null && p.online !== undefined ? h("span", { class: "muted small" }, " online") : null),
+      (p.names || []).length ? h("ul", { class: "player-list" }, p.names.map((n) => h("li", null, n))) : null,
+      p.online > (p.names || []).length && (p.names || []).length ? h("p", { class: "muted small" }, "The game only lists some of the names.") : null,
+      p.error ? h("p", { class: "small", style: "color:var(--danger)" }, "Last check failed: " + p.error) : null,
+      p.checked_at ? h("p", { class: "muted small", style: "margin-bottom:0" }, "Checked " + fmtClock(p.checked_at)) : null,
+    ];
+  }
   function render(s) {
     const row = (k, v) => (v === undefined || v === null || v === "") ? null : [h("dt", null, k), h("dd", null, v)];
     clear(box).append(h("div", { class: "grid2" },
@@ -901,6 +980,7 @@ function detailsTab(el, ctx) {
         row("Last exit code", s.last_exit_code),
         row("Last error", s.last_error),
         row("Crash restarts (10 min)", s.recent_restarts || null)))),
+      h("div", { class: "card" }, h("div", { class: "card-body" }, h("h2", null, "Players"), playersBlock(s))),
       h("div", { class: "card" }, h("div", { class: "card-body" }, h("h2", null, "Server"), h("dl", { class: "kv" },
         row("ID", h("code", null, s.id)),
         row("Game", s.template_name || s.template),
@@ -914,7 +994,8 @@ function detailsTab(el, ctx) {
           h("tbody", null, s.ports.map((p) => h("tr", null, h("td", null, p.name), h("td", { class: "mono" }, p.port), h("td", null, p.protocol), h("td", { class: "hide-sm muted" }, p.description || ""))))) : h("p", { class: "muted" }, "None")))));
   }
   render(ctx.status);
-  ctx.listeners.push((s) => render(s));
+  renderConnect(ctx.status);
+  ctx.listeners.push((s) => { render(s); renderConnect(s); });
 }
 
 // ---------- hosts ----------

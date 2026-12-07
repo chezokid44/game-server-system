@@ -82,6 +82,7 @@ type Server struct {
 	restarts  []time.Time
 	done      chan struct{}
 	cancelOp  context.CancelFunc
+	pcache    *playerCache
 }
 
 // PortInfo describes an allocated port.
@@ -117,7 +118,9 @@ type Status struct {
 	LastExitCode   *int       `json:"last_exit_code,omitempty"`
 	LastError      string     `json:"last_error,omitempty"`
 	RecentRestarts int        `json:"recent_restarts"`
-	CreatedAt      time.Time  `json:"created_at"`
+	// Players is set while the server is running.
+	Players   *Players  `json:"players,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 func (s *Server) filesDir() string { return filepath.Join(s.dir, "files") }
@@ -194,6 +197,7 @@ func (s *Server) Status() Status {
 			}
 			st.Ports = append(st.Ports, PortInfo{Name: p.Name, Port: s.cfg.Ports[p.Name], Protocol: proto, Description: p.Description, Private: p.Private})
 		}
+		st.Players = s.playersLocked(t)
 	}
 	if s.cmd != nil && s.cmd.Process != nil && (s.state == StateStarting || s.state == StateRunning || s.state == StateStopping) {
 		st.PID = s.cmd.Process.Pid

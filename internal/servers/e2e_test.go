@@ -71,6 +71,30 @@ func logHas(s *Server, substr string) bool {
 	return false
 }
 
+// waitPlayerCount waits for the first successful player query and checks
+// that nobody is online.
+func waitPlayerCount(t *testing.T, s *Server) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	var p *Players
+	for time.Now().Before(deadline) {
+		if p = s.Status().Players; p != nil && p.Online != nil {
+			max := -1
+			if p.Max != nil {
+				max = *p.Max
+			}
+			t.Logf("players: %d online, max %d, names %q", *p.Online, max, p.Names)
+			if *p.Online != 0 {
+				t.Fatalf("expected an empty server, got %+v", p)
+			}
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	dumpLogs(t, s)
+	t.Fatalf("player query never succeeded: %+v", p)
+}
+
 func dumpLogs(t *testing.T, s *Server) {
 	for _, l := range s.Logs(150, 0) {
 		t.Logf("%s | %s", l.Stream, l.Text)
@@ -89,6 +113,10 @@ func TestE2EMinecraft(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitStateTimeout(t, s, StateRunning, 5*time.Minute)
+	waitPlayerCount(t, s)
+	if p := s.Status().Players; p.Max == nil || *p.Max != 10 {
+		t.Fatalf("max players %+v, want 10", p)
+	}
 	if err := s.SendCommand("list"); err != nil {
 		t.Fatal(err)
 	}
@@ -144,6 +172,7 @@ func TestE2EOpenTTD(t *testing.T) {
 		}
 		t.Fatalf("admin console: %v", err)
 	}
+	waitPlayerCount(t, s)
 	if err := s.SendCommand("getdate"); err != nil {
 		dumpLogs(t, s)
 		t.Fatalf("console command: %v", err)
